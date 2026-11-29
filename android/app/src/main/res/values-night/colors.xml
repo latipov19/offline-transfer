@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches the Flutter dark theme base. -->
+    <color name="splash_background">#04050B</color>
+</resources>

@@ -1,11 +1,13 @@
 import 'dart:developer' as developer;
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-/// Handles all runtime permission requests.
+enum PermissionResult { granted, denied, permanentlyDenied, locationServiceOff }
+
+/// Runtime permissions for Nearby Connections, per Android version.
 class PermissionService {
   PermissionService._();
   static final PermissionService instance = PermissionService._();
@@ -13,30 +15,29 @@ class PermissionService {
   final _deviceInfoPlugin = DeviceInfoPlugin();
   int? _cachedSdkInt;
 
-  /// Request all permissions needed for Nearby Connections.
+  /// [needsCamera] for the sender (QR scan); [needsStorage] for the receiver
+  /// on Android 10 and lower, where writing to Download/ needs a permission.
   Future<PermissionResult> requestNearbyPermissions({
     bool needsCamera = true,
+    bool needsStorage = false,
   }) async {
-    if (kIsWeb || !Platform.isAndroid) {
-      return PermissionResult.granted;
-    }
+    if (kIsWeb || !Platform.isAndroid) return PermissionResult.granted;
 
-    final androidVersion = await _getAndroidSdkInt();
-    _log('[PERMISSIONS] Android SDK: $androidVersion');
+    final sdk = await _getAndroidSdkInt();
+    _log('[PERMISSIONS] Android SDK: $sdk');
 
-    final List<Permission> required = [if (needsCamera) Permission.camera];
-
-    if (androidVersion >= 33) {
-      // Android 13+
+    final required = <Permission>[if (needsCamera) Permission.camera];
+    final optional = <Permission>[];
+    if (sdk >= 33) {
+      // Android 13+: Wi-Fi and Bluetooth have their own "nearby" permissions.
       required.addAll([
         Permission.nearbyWifiDevices,
         Permission.bluetoothScan,
         Permission.bluetoothAdvertise,
         Permission.bluetoothConnect,
-        Permission.locationWhenInUse,
       ]);
-    } else if (androidVersion >= 31) {
-      // Android 12
+      optional.add(Permission.notification); // progress notification
+    } else if (sdk >= 31) {
       required.addAll([
         Permission.bluetoothScan,
         Permission.bluetoothAdvertise,
@@ -44,62 +45,54 @@ class PermissionService {
         Permission.locationWhenInUse,
       ]);
     } else {
-      // Android 10-11
       required.addAll([Permission.bluetooth, Permission.locationWhenInUse]);
+      if (needsStorage && sdk <= 29) required.add(Permission.storage);
     }
 
-    final statuses = await required.request();
-
-    final denied = statuses.entries
-        .where((e) => e.value.isDenied || e.value.isPermanentlyDenied)
-        .map((e) => e.key)
-        .toList();
-
-    if (denied.isEmpty) {
-      _log('[PERMISSIONS] All permissions granted');
-      return PermissionResult.granted;
-    }
-
-    final permanentlyDenied = statuses.entries
-        .where((e) => e.value.isPermanentlyDenied)
-        .toList();
-
-    if (permanentlyDenied.isNotEmpty) {
-      _log(
-        '[PERMISSIONS] Permanently denied: ${permanentlyDenied.map((e) => e.key).join(', ')}',
+    final statuses = await [...required, ...optional].request();
+    final denied = [
+      for (final permission in required)
+        if (!(statuses[permission]?.isGranted ?? false) &&
+            !(statuses[permission]?.isLimited ?? false))
+          permission,
+    ];
+    if (denied.isNotEmpty) {
+      _log('[PERMISSIONS] Denied: ${denied.join(', ')}');
+      final permanently = denied.any(
+        (permission) => statuses[permission]?.isPermanentlyDenied ?? false,
       );
-      return PermissionResult.permanentlyDenied;
+      return permanently ? PermissionResult.permanentlyDenied : PermissionResult.denied;
     }
 
-    _log('[PERMISSIONS] Denied: ${denied.join(', ')}');
-    return PermissionResult.denied;
+    // Below Android 13 discovery silently finds nothing with Location off.
+    if (sdk < 33) {
+      try {
+        final service = await Permission.locationWhenInUse.serviceStatus;
+        if (service.isDisabled) return PermissionResult.locationServiceOff;
+      } catch (e) {
+        _log('[PERMISSIONS] Could not read location service status: $e');
+      }
+    }
+    _log('[PERMISSIONS] All permissions granted');
+    return PermissionResult.granted;
   }
 
-  /// Request only camera permission (for QR scanning).
   Future<bool> requestCamera() async {
     if (kIsWeb) return true;
-    final status = await Permission.camera.request();
-    return status.isGranted;
+    return (await Permission.camera.request()).isGranted;
   }
 
   Future<int> _getAndroidSdkInt() async {
-    if (_cachedSdkInt != null) return _cachedSdkInt!;
+    final cached = _cachedSdkInt;
+    if (cached != null) return cached;
     try {
-      if (!kIsWeb && Platform.isAndroid) {
-        final info = await _deviceInfoPlugin.androidInfo;
-        _cachedSdkInt = info.version.sdkInt;
-        return _cachedSdkInt!;
-      }
+      final info = await _deviceInfoPlugin.androidInfo;
+      return _cachedSdkInt = info.version.sdkInt;
     } catch (e) {
       _log('[PERMISSIONS] Could not get SDK int: $e');
     }
-    _cachedSdkInt = 21;
-    return _cachedSdkInt!;
+    return _cachedSdkInt = 21;
   }
 
-  void _log(String message) {
-    developer.log(message, name: 'PermissionService');
-  }
+  void _log(String message) => developer.log(message, name: 'PermissionService');
 }
-
-enum PermissionResult { granted, denied, permanentlyDenied }

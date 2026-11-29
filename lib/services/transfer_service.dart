@@ -1,636 +1,748 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/constants/app_constants.dart';
-import '../models/transfer_chunk.dart';
+import '../core/utils/app_utils.dart';
+import '../models/protocol.dart';
 import '../models/transfer_item.dart';
-import 'encryption_service.dart';
 import 'nearby_service.dart';
+import 'transfer_engine.dart';
 
-/// Bounded streaming: success means the peer verified the saved file.
+/// Orchestrates transfers over two planes:
+///  * control: small HMAC-authenticated BYTES messages ([ProtocolMessage]);
+///  * data: native AES-256-GCM record streams ([TransferEngine]).
+///
+/// A file only counts as delivered once the receiver has saved it and the
+/// SHA-256 it computed while writing matches the sender's.
 class TransferService {
-  TransferService._()
-    : _sendPayload = NearbyService.instance.sendPayload,
-      _controlStream = NearbyService.instance.payloadStream,
-      _receiveDirectory = _defaultReceiveDirectory,
-      responseTimeout = const Duration(seconds: 30),
-      verificationTimeout = const Duration(minutes: 10);
-
-  TransferService.forTesting({
-    required this._sendPayload,
+  TransferService({
+    required this._engine,
     required this._controlStream,
+    required Future<void> Function(Uint8List) sendControl,
     required this._receiveDirectory,
-    this.responseTimeout = const Duration(seconds: 30),
-    this.verificationTimeout = const Duration(minutes: 10),
-  });
+    String? Function()? endpointId,
+    this.responseTimeout = AppConstants.responseTimeout,
+    this.helloTimeout = AppConstants.helloTimeout,
+    this.stallTimeout = AppConstants.stallTimeout,
+    this.verificationTimeout = AppConstants.verificationTimeout,
+    this.progressInterval = const Duration(milliseconds: 200),
+  }) : _sendControlBytes = sendControl,
+       _endpointId = endpointId ?? (() => null);
 
-  static final TransferService instance = TransferService._();
-  final Future<void> Function(Uint8List) _sendPayload;
+  static final TransferService instance = TransferService(
+    engine: NativeTransferEngine.instance,
+    controlStream: NearbyService.instance.payloadStream,
+    sendControl: NearbyService.instance.sendPayload,
+    receiveDirectory: defaultReceiveDirectory,
+    endpointId: () => NearbyService.instance.connectedEndpointId,
+  );
+
+  final TransferEngine _engine;
   final Stream<Uint8List> _controlStream;
+  final Future<void> Function(Uint8List) _sendControlBytes;
   final Future<Directory> Function() _receiveDirectory;
+  final String? Function() _endpointId;
   final Duration responseTimeout;
+  final Duration helloTimeout;
+  final Duration stallTimeout;
   final Duration verificationTimeout;
-  final _crypto = EncryptionService.instance;
-  final _progressController = StreamController<TransferProgress>.broadcast();
-  Stream<TransferProgress> get progressStream => _progressController.stream;
-  bool _isCancelled = false;
-  bool _isPaused = false;
-  bool _remotePaused = false;
-  bool _busy = false;
-  String? _activeId;
-  Uint8List? _key;
-  Object? _remoteError;
-  int _lastAckedChunk = -1;
-  int get lastAckedChunk => _lastAckedChunk;
-  Completer<void>? _wake;
-  Completer<void> _cancelSignal = Completer<void>();
+  final Duration progressInterval;
 
-  Future<void> _send(MessageType type, Map<String, dynamic> payload) =>
-      _sendPayload(
-        ProtocolMessage(type: type, payload: payload).authenticatedBytes(_key!),
+  final _progress = StreamController<TransferProgress>.broadcast();
+  Stream<TransferProgress> get progressStream => _progress.stream;
+
+  _Job? _sendJob;
+  _Job? _session;
+  _Job? _fileJob;
+  Completer<void>? _wake;
+
+  bool get isBusy => _sendJob != null || _session != null;
+
+  // ── Sender ────────────────────────────────────────────────────────────
+
+  /// Announces this device to the receiver; must precede any file.
+  Future<void> sendHello(Uint8List key, HelloPayload hello) =>
+      _sendControlRaw(key, MessageType.hello, hello.toJson());
+
+  Future<void> sendBatch(Uint8List key, BatchPayload batch) =>
+      _sendControlRaw(key, MessageType.batch, batch.toJson());
+
+  /// Completes once the receiver confirmed the saved file's SHA-256.
+  /// Throws [TransferCancelled] or [TransferFailure].
+  Future<void> sendFile({
+    required TransferItem item,
+    required Uint8List sessionKey,
+  }) async {
+    if (isBusy) throw StateError('Another transfer is active');
+    final id = item.transferId;
+    final size = item.fileSize;
+    final job = _Job(id, sessionKey)..bytes = 0;
+    _sendJob = job;
+    int? offset;
+    String? digest;
+    var verified = false;
+    var lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
+    final subscriptions = <StreamSubscription<Object?>>[];
+
+    void emit(TransferProgressStatus status, {String? error}) {
+      _progress.add(
+        TransferProgress(
+          transferId: id,
+          fileName: item.fileName,
+          outgoing: true,
+          bytesTransferred: job.bytes,
+          totalBytes: size,
+          speedBps: job.speed.bps,
+          status: status == TransferProgressStatus.transferring && job.paused
+              ? TransferProgressStatus.paused
+              : status,
+          errorMessage: error,
+        ),
+      );
+    }
+
+    try {
+      final source = item.sourcePath;
+      if (source == null || source.isEmpty) {
+        throw const TransferFailure('The original file is no longer available');
+      }
+      subscriptions.add(
+        _controlStream.listen((raw) {
+          final message = _parse(raw, sessionKey);
+          if (message == null || message.transferId != id) return;
+          switch (message.type) {
+            case MessageType.transferResume:
+              offset ??= (message.payload['off'] as num?)?.toInt();
+            case MessageType.progress:
+              job.touch();
+            case MessageType.verified:
+              verified = true;
+            case MessageType.pause:
+              job.remotePaused = true;
+              unawaited(_quietly(() => _engine.pauseSend(id)));
+              emit(TransferProgressStatus.paused);
+            case MessageType.resume:
+              job.remotePaused = false;
+              job.touch();
+              if (!job.localPaused) unawaited(_quietly(() => _engine.resumeSend(id)));
+              emit(TransferProgressStatus.transferring);
+            case MessageType.cancel:
+              job.cancelled = true;
+            case MessageType.error:
+              job.remoteFailed = true;
+              job.error ??= TransferFailure(
+                message.payload['m'] as String? ?? 'The receiver stopped the transfer',
+              );
+            default:
+              break;
+          }
+          _notify();
+        }),
+      );
+      subscriptions.add(
+        _engine.events.listen((event) {
+          if (event.transferId != id) return;
+          switch (event.type) {
+            case EngineEventType.progress:
+              job.bytes = event.bytes;
+              job.touch();
+              final now = DateTime.now();
+              job.speed.add(event.bytes, now);
+              if (now.difference(lastEmit) >= progressInterval) {
+                lastEmit = now;
+                emit(TransferProgressStatus.transferring);
+              }
+            case EngineEventType.sendDone:
+              job.bytes = size;
+              digest = event.sha256;
+            case EngineEventType.sendError:
+              job.error ??= event.cancelled
+                  ? const TransferCancelled()
+                  : TransferFailure(_humanize(event.message));
+            default:
+              break;
+          }
+          _notify();
+        }),
       );
 
-  void _begin(String id, Uint8List key) {
-    if (_busy) throw StateError('Another transfer is active');
-    _busy = true;
-    _activeId = id;
-    _key = key;
-    _isCancelled = false;
-    _isPaused = false;
-    _remotePaused = false;
-    _remoteError = null;
-    _lastAckedChunk = -1;
-    _cancelSignal = Completer<void>();
+      emit(TransferProgressStatus.connecting);
+      await _sendControl(
+        job,
+        MessageType.transferInit,
+        TransferInitPayload(
+          transferId: id,
+          fileName: item.fileName,
+          fileSize: size,
+          mimeType: item.mimeType,
+        ).toJson(),
+      );
+      await _waitFor(
+        [job],
+        () => offset != null,
+        timeout: responseTimeout,
+        message: 'The receiver did not respond',
+      );
+      final start = offset!;
+      if (start < 0 ||
+          start > size ||
+          (start % AppConstants.recordSize != 0 && start != size)) {
+        throw const TransferFailure('The receiver asked for an invalid position');
+      }
+      job.bytes = start;
+      job.speed.reset(start);
+      job.touch();
+      await _engine.startSend(
+        endpointId: _endpointId() ?? '',
+        transferId: id,
+        key: sessionKey,
+        source: source,
+        size: size,
+        offset: start,
+      );
+      if (job.paused) await _engine.pauseSend(id);
+      emit(TransferProgressStatus.transferring);
+      await _waitFor(
+        [job],
+        () => digest != null,
+        stall: stallTimeout,
+        message: 'The connection stalled',
+      );
+      emit(TransferProgressStatus.verifying);
+      await _sendControl(job, MessageType.complete, {'tid': id, 'fh': digest});
+      await _waitFor(
+        [job],
+        () => verified,
+        timeout: verificationTimeout,
+        stall: stallTimeout,
+        message: 'The receiver did not confirm the file',
+      );
+      emit(TransferProgressStatus.completed);
+    } on TransferCancelled {
+      emit(TransferProgressStatus.cancelled);
+      await _quietly(() => _engine.cancelSend(id));
+      rethrow;
+    } catch (error) {
+      final failure = _asFailure(error);
+      emit(TransferProgressStatus.failed, error: failure.message);
+      await _quietly(() => _engine.cancelSend(id));
+      if (!job.remoteFailed) {
+        await _quietly(
+          () => _sendControl(job, MessageType.error, {'tid': id, 'm': failure.message}),
+        );
+      }
+      throw failure;
+    } finally {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+      if (identical(_sendJob, job)) _sendJob = null;
+    }
   }
 
-  void _check() {
-    if (_isCancelled) throw const TransferCancelled();
-    if (_remoteError != null) throw StateError('Peer: $_remoteError');
+  // ── Receiver ──────────────────────────────────────────────────────────
+
+  /// Receives files until the session is cancelled, the peer disconnects or a
+  /// file fails. Throws [TransferCancelled] or [TransferFailure].
+  Future<void> receiveSession({
+    required Uint8List sessionKey,
+    required void Function(HelloPayload hello) onHello,
+    required Future<void> Function(TransferInitPayload init) onFileStart,
+    required Future<void> Function(TransferInitPayload init, String path) onFileSaved,
+    void Function(BatchPayload batch)? onBatch,
+  }) async {
+    if (isBusy) throw StateError('Another transfer is active');
+    final session = _Job('session', sessionKey);
+    _session = session;
+    HelloPayload? hello;
+    final queue = <TransferInitPayload>[];
+    final state = _ReceiveState();
+    final subscriptions = <StreamSubscription<Object?>>[];
+
+    subscriptions.add(
+      _controlStream.listen((raw) {
+        final message = _parse(raw, sessionKey);
+        if (message == null) return;
+        final file = _fileJob;
+        final forFile = file != null && message.transferId == file.id;
+        switch (message.type) {
+          case MessageType.hello:
+            final parsed = _tryParse(() => HelloPayload.fromJson(message.payload));
+            if (parsed == null || parsed.protocolVersion != AppConstants.protocolVersion) {
+              session.error ??= const TransferFailure(
+                'The other device runs a different app version. Update both devices.',
+              );
+            } else {
+              hello = parsed;
+            }
+          case MessageType.batch:
+            final batch = _tryParse(() => BatchPayload.fromJson(message.payload));
+            if (batch != null) onBatch?.call(batch);
+          case MessageType.transferInit:
+            final init = _tryParse(() => TransferInitPayload.fromJson(message.payload));
+            if (hello == null) {
+              session.error ??= const TransferFailure('The sender could not be verified');
+            } else if (init == null) {
+              session.error ??= const TransferFailure('Received invalid file details');
+            } else {
+              queue.add(init);
+            }
+          case MessageType.complete:
+            if (forFile) state.remoteDigest = message.payload['fh'] as String?;
+          case MessageType.pause:
+          case MessageType.resume:
+            if (forFile) {
+              file.remotePaused = message.type == MessageType.pause;
+              file.touch();
+              state.emit?.call(TransferProgressStatus.transferring);
+            }
+          case MessageType.cancel:
+            session.cancelled = true;
+            file?.cancelled = true;
+          case MessageType.error:
+            final failure = TransferFailure(
+              message.payload['m'] as String? ?? 'The sender stopped the transfer',
+            );
+            session.remoteFailed = true;
+            session.error ??= failure;
+            if (file != null) {
+              file.remoteFailed = true;
+              file.error ??= failure;
+            }
+          default:
+            break;
+        }
+        _notify();
+      }),
+    );
+
+    subscriptions.add(
+      _engine.events.listen((event) {
+        final file = _fileJob;
+        if (file == null || event.transferId != file.id) return;
+        switch (event.type) {
+          case EngineEventType.progress:
+            file.bytes = event.bytes;
+            file.touch();
+            final now = DateTime.now();
+            file.speed.add(event.bytes, now);
+            if (now.difference(state.lastEmit) >= progressInterval) {
+              state.lastEmit = now;
+              state.emit?.call(TransferProgressStatus.transferring);
+            }
+            if (now.difference(state.lastAck) >= AppConstants.progressAckInterval) {
+              state.lastAck = now;
+              unawaited(
+                _quietly(
+                  () => _sendControl(file, MessageType.progress, {
+                    'tid': file.id,
+                    'b': event.bytes,
+                  }),
+                ),
+              );
+            }
+          case EngineEventType.recvDone:
+            file.bytes = event.bytes;
+            state.localDigest = event.sha256;
+          case EngineEventType.recvError:
+            state.savedBytes = event.checkpoint;
+            if (event.cancelled) {
+              file.error ??= const TransferCancelled();
+            } else if (event.code == 'noSpace') {
+              file.error ??= TransferFailure(
+                'Not enough storage. ${formatBytes(event.needed ?? 0)} needed, '
+                '${formatBytes(event.available ?? 0)} free.',
+              );
+            } else {
+              file.error ??= TransferFailure(_humanize(event.message));
+            }
+          default:
+            break;
+        }
+        _notify();
+      }),
+    );
+
+    try {
+      await _waitFor(
+        [session],
+        () => hello != null,
+        timeout: helloTimeout,
+        message: 'The sender could not be verified',
+      );
+      onHello(hello!);
+      while (true) {
+        await _waitFor([session], () => queue.isNotEmpty);
+        final init = queue.removeAt(0);
+        await onFileStart(init);
+        final path = await _receiveFile(init, session, state);
+        await onFileSaved(init, path);
+      }
+    } finally {
+      for (final subscription in subscriptions) {
+        await subscription.cancel();
+      }
+      if (identical(_session, session)) _session = null;
+      _fileJob = null;
+    }
   }
+
+  Future<String> _receiveFile(
+    TransferInitPayload init,
+    _Job session,
+    _ReceiveState state,
+  ) async {
+    final id = init.transferId;
+    final job = _Job(id, session.key);
+    String? partPath;
+    void emit(TransferProgressStatus status, {String? error, String? destination}) {
+      _progress.add(
+        TransferProgress(
+          transferId: id,
+          fileName: init.fileName,
+          outgoing: false,
+          bytesTransferred: job.bytes,
+          totalBytes: init.fileSize,
+          speedBps: job.speed.bps,
+          status: status == TransferProgressStatus.transferring && job.paused
+              ? TransferProgressStatus.paused
+              : status,
+          errorMessage: error,
+          destinationPath: destination ?? partPath,
+        ),
+      );
+    }
+
+    state
+      ..localDigest = null
+      ..remoteDigest = null
+      ..savedBytes = null
+      ..emit = ((status) => emit(status));
+    _fileJob = job;
+    try {
+      if (!RegExp(r'^[a-zA-Z0-9-]{1,64}$').hasMatch(id) || init.fileSize < 0) {
+        throw const TransferFailure('Received invalid file details');
+      }
+      final directory = await _receiveDirectory();
+      final incoming = Directory(p.join(directory.path, AppConstants.incomingFolder));
+      await incoming.create(recursive: true);
+      final part = File(p.join(incoming.path, '$id.part'));
+      partPath = part.path;
+      final meta = File('${part.path}.json');
+      final checkpoint = File('${part.path}.ckpt');
+      final offset = await _resumeOffset(init, part, meta, checkpoint);
+      if (offset == 0) await _deleteQuietly(checkpoint);
+      await meta.writeAsString(
+        jsonEncode({
+          'v': AppConstants.protocolVersion,
+          'tid': id,
+          'name': init.fileName,
+          'size': init.fileSize,
+        }),
+        flush: true,
+      );
+      job
+        ..bytes = offset
+        ..touch();
+      job.speed.reset(offset);
+      emit(TransferProgressStatus.connecting);
+      await _engine.armReceive(
+        transferId: id,
+        key: session.key,
+        partPath: part.path,
+        offset: offset,
+        size: init.fileSize,
+      );
+      await _sendControl(job, MessageType.transferResume, {'tid': id, 'off': offset});
+      emit(TransferProgressStatus.transferring);
+      await _waitFor(
+        [session, job],
+        () => state.localDigest != null && state.remoteDigest != null,
+        stall: stallTimeout,
+        message: 'The connection stalled',
+      );
+      emit(TransferProgressStatus.verifying);
+      if (state.localDigest != state.remoteDigest) {
+        await _deleteQuietly(part);
+        await _deleteQuietly(meta);
+        await _deleteQuietly(checkpoint);
+        throw const TransferFailure(
+          'Integrity check failed, so the file was discarded. Please send it again.',
+        );
+      }
+      final destination = await _uniquePath(directory, sanitizeFileName(init.fileName));
+      await part.rename(destination);
+      await _deleteQuietly(meta);
+      await _deleteQuietly(checkpoint);
+      await _sendControl(job, MessageType.verified, {'tid': id});
+      emit(TransferProgressStatus.completed, destination: destination);
+      return destination;
+    } on TransferCancelled {
+      emit(TransferProgressStatus.cancelled);
+      await _quietly(() => _engine.cancelReceive(id));
+      rethrow;
+    } catch (error) {
+      final failure = _asFailure(error, savedBytes: state.savedBytes);
+      if (state.savedBytes != null) job.bytes = state.savedBytes!;
+      emit(TransferProgressStatus.failed, error: failure.message);
+      await _quietly(() => _engine.cancelReceive(id));
+      if (!job.remoteFailed && !session.remoteFailed) {
+        await _quietly(
+          () => _sendControl(job, MessageType.error, {'tid': id, 'm': failure.message}),
+        );
+      }
+      throw failure;
+    } finally {
+      if (identical(_fileJob, job)) _fileJob = null;
+      state.emit = null;
+    }
+  }
+
+  Future<int> _resumeOffset(
+    TransferInitPayload init,
+    File part,
+    File meta,
+    File checkpoint,
+  ) async {
+    try {
+      if (!await part.exists() || !await meta.exists() || !await checkpoint.exists()) {
+        return 0;
+      }
+      final saved = jsonDecode(await meta.readAsString()) as Map<String, dynamic>;
+      if (saved['v'] != AppConstants.protocolVersion ||
+          saved['size'] != init.fileSize ||
+          saved['name'] != init.fileName) {
+        return 0;
+      }
+      final offset = int.parse((await checkpoint.readAsString()).trim());
+      final aligned =
+          offset % AppConstants.recordSize == 0 || offset == init.fileSize;
+      if (offset < 0 || offset > init.fileSize || !aligned) return 0;
+      if (await part.length() < offset) return 0;
+      return offset;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  // ── Controls ──────────────────────────────────────────────────────────
+
+  void pause() {
+    final job = _sendJob ?? _fileJob;
+    if (job == null || job.localPaused) return;
+    job.localPaused = true;
+    if (identical(job, _sendJob)) unawaited(_quietly(() => _engine.pauseSend(job.id)));
+    unawaited(_quietly(() => _sendControl(job, MessageType.pause, {'tid': job.id})));
+    _notify();
+  }
+
+  void resume() {
+    final job = _sendJob ?? _fileJob;
+    if (job == null || !job.localPaused) return;
+    job
+      ..localPaused = false
+      ..touch();
+    if (identical(job, _sendJob) && !job.remotePaused) {
+      unawaited(_quietly(() => _engine.resumeSend(job.id)));
+    }
+    unawaited(_quietly(() => _sendControl(job, MessageType.resume, {'tid': job.id})));
+    _notify();
+  }
+
+  /// Stops whatever is running. With [notifyPeer] the other device is told.
+  void cancel({bool notifyPeer = true}) {
+    final send = _sendJob;
+    final file = _fileJob;
+    final session = _session;
+    final active = send ?? file ?? session;
+    for (final job in [send, file, session]) {
+      job?.cancelled = true;
+    }
+    if (send != null) unawaited(_quietly(() => _engine.cancelSend(send.id)));
+    if (file != null) unawaited(_quietly(() => _engine.cancelReceive(file.id)));
+    if (notifyPeer && active != null) {
+      final tid = (send ?? file)?.id;
+      unawaited(
+        _quietly(() => _sendControl(active, MessageType.cancel, {'tid': ?tid})),
+      );
+    }
+    _notify();
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────────
 
   void _notify() {
     final wake = _wake;
     if (wake != null && !wake.isCompleted) wake.complete();
   }
 
-  Future<bool> _moveNext(StreamIterator<Uint8List> iterator) {
-    _check();
-    // A fresh signal avoids retaining one cancellation listener per file chunk.
-    _cancelSignal = Completer<void>();
-    return Future.any<bool>([
-      iterator.moveNext(),
-      _cancelSignal.future.then<bool>((_) => throw const TransferCancelled()),
-    ]);
-  }
-
-  Future<void> _waitUntil(bool Function() ready, Duration timeout) async {
-    var deadline = DateTime.now().add(timeout);
-    while (!ready()) {
-      _check();
-      if (_isPaused || _remotePaused) {
-        deadline = DateTime.now().add(timeout);
-      } else if (DateTime.now().isAfter(deadline)) {
-        throw TimeoutException('Peer response timed out', timeout);
-      }
-      _wake = Completer<void>();
-      await _wake!.future.timeout(
-        const Duration(milliseconds: 100),
-        onTimeout: () {},
-      );
-    }
-    _check();
-  }
-
-  Future<void> sendFile({
-    required TransferItem transferItem,
-    required Uint8List sessionKey,
-    int startFromChunk = 0,
+  /// Waits until [ready], failing fast on cancel/error. [timeout] bounds the
+  /// total wait and [stall] the time without activity; paused time counts
+  /// toward neither.
+  Future<void> _waitFor(
+    List<_Job> jobs,
+    bool Function() ready, {
+    Duration? timeout,
+    Duration? stall,
+    String message = 'Timed out',
   }) async {
-    _begin(transferItem.transferId, sessionKey);
-    RandomAccessFile? raf;
-    StreamSubscription<Uint8List>? controls;
-    var bytesSent = 0;
-    var chunkIndex = 0;
-    int? receiverStart;
-    var verified = false;
-    final id = transferItem.transferId;
-    final size = transferItem.fileSize;
-    final total = TransferChunk.calculateTotalChunks(size);
-    void emit(
-      TransferProgressStatus status, {
-      double speed = 0,
-      String? error,
-    }) {
-      _progressController.add(
-        TransferProgress(
-          transferId: id,
-          bytesTransferred: bytesSent,
-          totalBytes: size,
-          currentChunk: _lastAckedChunk,
-          totalChunks: total,
-          speedBps: speed,
-          status:
-              status == TransferProgressStatus.transferring &&
-                  (_isPaused || _remotePaused)
-              ? TransferProgressStatus.paused
-              : status,
-          errorMessage: error,
-        ),
-      );
+    var deadline = timeout == null ? null : DateTime.now().add(timeout);
+    while (true) {
+      for (final job in jobs) {
+        job.check();
+      }
+      if (ready()) return;
+      final now = DateTime.now();
+      final paused = jobs.any((job) => job.paused);
+      if (paused) {
+        if (timeout != null) deadline = now.add(timeout);
+        for (final job in jobs) {
+          job.touch();
+        }
+      } else {
+        if (deadline != null && now.isAfter(deadline)) throw TransferFailure(message);
+        if (stall != null && jobs.any((job) => now.difference(job.lastActivity) > stall)) {
+          throw TransferFailure(message);
+        }
+      }
+      final wake = _wake = Completer<void>();
+      await wake.future.timeout(const Duration(milliseconds: 250), onTimeout: () {});
     }
+  }
 
+  ProtocolMessage? _parse(Uint8List raw, Uint8List key) {
     try {
-      if (transferItem.sourcePath == null) {
-        throw StateError('No local source file');
-      }
-      final file = File(transferItem.sourcePath!);
-      if (await file.length() != size) {
-        throw StateError('Source file size changed');
-      }
-      controls = _controlStream.listen(
-        (bytes) {
-          try {
-            final msg = ProtocolMessage.fromAuthenticatedBytes(
-              bytes,
-              sessionKey,
-            );
-            if (msg.payload['tid'] != id) return;
-            switch (msg.type) {
-              case MessageType.transferResume:
-                receiverStart ??= msg.payload['sfc'] as int;
-                break;
-              case MessageType.chunkAck:
-                final ack = msg.payload['lac'] as int;
-                if (ack >= 0 && ack < total && ack < chunkIndex) {
-                  onAckReceived(ack);
-                }
-                break;
-              case MessageType.hashVerify:
-                verified = msg.payload['ok'] == true;
-                if (!verified) _remoteError = 'File verification failed';
-                break;
-              case MessageType.pause:
-                _remotePaused = true;
-                emit(TransferProgressStatus.paused);
-                break;
-              case MessageType.resume:
-                _remotePaused = false;
-                emit(
-                  _isPaused
-                      ? TransferProgressStatus.paused
-                      : TransferProgressStatus.transferring,
-                );
-                break;
-              case MessageType.cancel:
-                _isCancelled = true;
-                break;
-              case MessageType.error:
-                _remoteError = msg.payload['message'] ?? 'Transfer failed';
-                break;
-              default:
-                break;
-            }
-            _notify();
-          } on FormatException {
-            // Ignore unauthenticated traffic and stale protocol versions.
-          } catch (e) {
-            _remoteError = e;
-            _notify();
-          }
-        },
-        onError: (Object e) {
-          _remoteError = e;
-          _notify();
-        },
-      );
-      emit(TransferProgressStatus.connecting);
-      await _send(
-        MessageType.transferInit,
-        TransferInitPayload(
-          transferId: id,
-          fileName: transferItem.fileName,
-          fileSize: size,
-          totalChunks: total,
-          fileHash: '',
-          startFromChunk: startFromChunk,
-          mimeType: transferItem.mimeType,
-        ).toJson(),
-      );
-      await _waitUntil(() => receiverStart != null, responseTimeout);
-      chunkIndex = receiverStart!;
-      if (chunkIndex < 0 || chunkIndex > total) {
-        throw StateError('Invalid resume offset');
-      }
-      _lastAckedChunk = chunkIndex - 1;
-      bytesSent = min(size, chunkIndex * AppConstants.chunkSize);
-      raf = await file.open();
-      // Hash the prefix too so a changed source cannot validate a stale resume.
-      final digests = <Digest>[];
-      final hashSink = sha256.startChunkedConversion(
-        ChunkedConversionSink.withCallback(digests.addAll),
-      );
-      var prefix = bytesSent;
-      while (prefix > 0) {
-        _check();
-        final data = await raf.read(min(prefix, 256 * 1024));
-        if (data.isEmpty) throw StateError('Source file truncated');
-        hashSink.add(data);
-        prefix -= data.length;
-      }
-      var measuredBytes = bytesSent;
-      var measuredAt = DateTime.now();
-      var lastEmit = measuredAt;
-      var speed = 0.0;
-      while (chunkIndex < total) {
-        _check();
-        await _waitUntil(() => !_isPaused && !_remotePaused, responseTimeout);
-        await _waitUntil(
-          () => chunkIndex - _lastAckedChunk <= AppConstants.maxInFlightChunks,
-          responseTimeout,
-        );
-        final length = min(AppConstants.chunkSize, size - bytesSent);
-        final raw = await raf.read(length);
-        if (raw.length != length) {
-          throw StateError('Source file changed during transfer');
-        }
-        hashSink.add(raw);
-        final encrypted = _crypto.serializeChunk(
-          _crypto.encrypt(raw, sessionKey),
-        );
-        final header = utf8.encode(
-          jsonEncode(
-            TransferChunk(
-              transferId: id,
-              chunkIndex: chunkIndex,
-              totalChunks: total,
-              offset: bytesSent,
-              length: length,
-              fileSize: size,
-              fileName: transferItem.fileName,
-            ).toJson(),
-          ),
-        );
-        final packet = Uint8List(5 + header.length + encrypted.length);
-        if (packet.length > 32 * 1024) {
-          throw StateError('Chunk metadata exceeds the Nearby payload limit');
-        }
-        packet[0] = MessageType.chunk.index;
-        ByteData.sublistView(packet).setUint32(1, header.length);
-        packet.setRange(5, 5 + header.length, header);
-        packet.setRange(5 + header.length, packet.length, encrypted);
-        chunkIndex++;
-        await _sendWithRetry(packet);
-        bytesSent += length;
-        final now = DateTime.now();
-        final elapsed = now.difference(measuredAt).inMilliseconds;
-        if (elapsed >= 500) {
-          speed = (bytesSent - measuredBytes) * 1000 / elapsed;
-          measuredAt = now;
-          measuredBytes = bytesSent;
-        }
-        if (now.difference(lastEmit).inMilliseconds >=
-            AppConstants.progressIntervalMs) {
-          emit(TransferProgressStatus.transferring, speed: speed);
-          lastEmit = now;
-        }
-      }
-      await _waitUntil(() => _lastAckedChunk == total - 1, responseTimeout);
-      hashSink.close();
-      emit(TransferProgressStatus.verifying);
-      await _send(MessageType.complete, {
-        'tid': id,
-        'fh': digests.single.toString(),
-      });
-      await _waitUntil(() => verified, verificationTimeout);
-      emit(TransferProgressStatus.completed);
-    } on TransferCancelled {
-      emit(TransferProgressStatus.cancelled);
-    } catch (e) {
-      emit(TransferProgressStatus.failed, error: e.toString());
-      await _bestEffortSend(MessageType.error, {
-        'tid': id,
-        'message': e.toString(),
-      });
-      rethrow;
-    } finally {
-      await controls?.cancel();
-      await raf?.close();
-      _busy = false;
-      _activeId = null;
+      return ProtocolMessage.fromAuthenticatedBytes(raw, key);
+    } on FormatException {
+      return null; // not ours, or not authentic: ignore
+    } catch (_) {
+      return null;
     }
   }
 
-  Future<void> _sendWithRetry(Uint8List packet) async {
-    for (var attempt = 0; ; attempt++) {
-      _check();
-      try {
-        await _sendPayload(packet);
-        return;
-      } catch (_) {
-        if (attempt + 1 >= AppConstants.maxRetryCount) rethrow;
-        await Future<void>.delayed(Duration(milliseconds: 100 * (attempt + 1)));
-      }
-    }
-  }
-
-  Future<String?> receiveFile({
-    required TransferInitPayload initPayload,
-    required Stream<Uint8List> payloadStream,
-    required Uint8List sessionKey,
-    required void Function(TransferProgress) onProgress,
-    int resumeFromChunk = 0,
-    StreamIterator<Uint8List>? payloadIterator,
-  }) async {
-    final init = initPayload;
-    _begin(init.transferId, sessionKey);
-    final iterator = payloadIterator ?? StreamIterator(payloadStream);
-    RandomAccessFile? raf;
-    var received = 0;
-    var nextChunk = 0;
-    String? partPath;
-    var lastEmit = DateTime.now();
-    var measuredAt = lastEmit;
-    var measuredBytes = 0;
-    var speed = 0.0;
-    void emit(
-      TransferProgressStatus status, {
-      String? error,
-      String? destination,
-    }) {
-      onProgress(
-        TransferProgress(
-          transferId: init.transferId,
-          bytesTransferred: received,
-          totalBytes: init.fileSize,
-          currentChunk: nextChunk - 1,
-          totalChunks: init.totalChunks,
-          speedBps: speed,
-          status:
-              status == TransferProgressStatus.transferring &&
-                  (_isPaused || _remotePaused)
-              ? TransferProgressStatus.paused
-              : status,
-          errorMessage: error,
-          destinationPath: destination,
-        ),
-      );
-    }
-
+  T? _tryParse<T>(T Function() parse) {
     try {
-      if (!RegExp(r'^[a-zA-Z0-9-]{1,64}$').hasMatch(init.transferId) ||
-          init.fileSize < 0 ||
-          init.totalChunks !=
-              TransferChunk.calculateTotalChunks(init.fileSize)) {
-        throw const FormatException('Invalid transfer metadata');
-      }
-      final dir = await _receiveDirectory();
-      await dir.create(recursive: true);
-      final name = sanitizeFileName(init.fileName);
-      partPath = p.join(dir.path, '${init.transferId}.part');
-      final checkpoint = File('$partPath.json');
-      final part = File(partPath);
-      // Resume only from a durable contiguous checkpoint, never file length alone.
-      if (await part.exists() && await checkpoint.exists()) {
-        try {
-          final saved = jsonDecode(
-            await checkpoint.readAsString(),
-          ) as Map<String, dynamic>;
-          if (saved['size'] == init.fileSize &&
-              saved['name'] == init.fileName) {
-            final count = saved['next'] as int;
-            final length = min(init.fileSize, count * AppConstants.chunkSize);
-            if (count >= 0 &&
-                count <= init.totalChunks &&
-                await part.length() >= length) {
-              nextChunk = count;
-              received = length;
-            }
-          }
-        } catch (_) {
-          /* Restart after an interrupted checkpoint write. */
-        }
-      }
-      raf = await part.open(mode: FileMode.append);
-      await raf.truncate(received);
-      await raf.setPosition(received);
-      measuredBytes = received;
-      Future<void> saveCheckpoint() async {
-        await raf!.flush();
-        await checkpoint.writeAsString(
-          jsonEncode({
-            'size': init.fileSize,
-            'name': init.fileName,
-            'next': nextChunk,
-          }),
-          flush: true,
-        );
-      }
-
-      await _send(MessageType.transferResume, {
-        'tid': init.transferId,
-        'sfc': nextChunk,
-      });
-      emit(TransferProgressStatus.transferring);
-      while (await _moveNext(iterator)) {
-        _check();
-        final bytes = iterator.current;
-        if (bytes.isEmpty) continue;
-        if (bytes[0] == MessageType.chunk.index) {
-          if (bytes.length < 5) throw const FormatException('Truncated chunk');
-          final headerLength = ByteData.sublistView(bytes).getUint32(1);
-          if (headerLength > 4096 || 5 + headerLength >= bytes.length) {
-            throw const FormatException('Invalid chunk header');
-          }
-          final meta = TransferChunk.fromJson(
-            jsonDecode(utf8.decode(bytes.sublist(5, 5 + headerLength)))
-                as Map<String, dynamic>,
-          );
-          if (meta.transferId != init.transferId) continue;
-          if (meta.chunkIndex < nextChunk) continue;
-          if (meta.chunkIndex != nextChunk ||
-              meta.offset != received ||
-              meta.totalChunks != init.totalChunks ||
-              meta.fileSize != init.fileSize ||
-              meta.length !=
-                  min(AppConstants.chunkSize, init.fileSize - received)) {
-            throw const FormatException('Unexpected chunk sequence or size');
-          }
-          final decrypted = _crypto.decrypt(
-            _crypto.deserializeChunk(bytes.sublist(5 + headerLength)),
-            sessionKey,
-          );
-          if (decrypted.length != meta.length) {
-            throw const FormatException('Chunk length mismatch');
-          }
-          await raf!.writeFrom(decrypted);
-          received += decrypted.length;
-          nextChunk++;
-          if (nextChunk % AppConstants.ackWindowSize == 0 ||
-              nextChunk == init.totalChunks) {
-            await saveCheckpoint();
-            await _send(
-              MessageType.chunkAck,
-              ChunkAckPayload(
-                transferId: init.transferId,
-                lastAckedChunk: nextChunk - 1,
-                bytesReceived: received,
-              ).toJson(),
-            );
-          }
-          final now = DateTime.now();
-          final elapsed = now.difference(measuredAt).inMilliseconds;
-          if (elapsed >= 500) {
-            speed = (received - measuredBytes) * 1000 / elapsed;
-            measuredAt = now;
-            measuredBytes = received;
-          }
-          if (now.difference(lastEmit).inMilliseconds >=
-              AppConstants.progressIntervalMs) {
-            emit(TransferProgressStatus.transferring);
-            lastEmit = now;
-          }
-        } else {
-          final msg = ProtocolMessage.fromAuthenticatedBytes(bytes, sessionKey);
-          if (msg.payload['tid'] != init.transferId) continue;
-          if (msg.type == MessageType.cancel) throw const TransferCancelled();
-          if (msg.type == MessageType.error) {
-            throw StateError('${msg.payload['message']}');
-          }
-          if (msg.type == MessageType.pause || msg.type == MessageType.resume) {
-            _remotePaused = msg.type == MessageType.pause;
-            emit(
-              _remotePaused
-                  ? TransferProgressStatus.paused
-                  : TransferProgressStatus.transferring,
-            );
-          }
-          if (msg.type != MessageType.complete) continue;
-          if (received != init.fileSize || nextChunk != init.totalChunks) {
-            throw StateError('Incomplete file');
-          }
-          await raf!.flush();
-          await raf.close();
-          raf = null;
-          emit(TransferProgressStatus.verifying);
-          final hash = await computeFileHash(part.path);
-          _check();
-          if (hash != msg.payload['fh']) {
-            await checkpoint.delete();
-            throw StateError('File integrity check failed');
-          }
-          var finalPath = p.join(dir.path, name);
-          var suffix = 1;
-          while (await File(finalPath).exists()) {
-            finalPath = p.join(
-              dir.path,
-              '${p.basenameWithoutExtension(name)} (${suffix++})${p.extension(name)}',
-            );
-          }
-          await part.rename(finalPath);
-          if (await checkpoint.exists()) await checkpoint.delete();
-          await _send(MessageType.hashVerify, {
-            'tid': init.transferId,
-            'ok': true,
-          });
-          emit(TransferProgressStatus.completed, destination: finalPath);
-          return finalPath;
-        }
-      }
-      throw StateError('Connection closed before transfer completed');
-    } on TransferCancelled {
-      emit(TransferProgressStatus.cancelled, destination: partPath);
-    } catch (e) {
-      emit(
-        TransferProgressStatus.failed,
-        error: e.toString(),
-        destination: partPath,
-      );
-      await _bestEffortSend(MessageType.error, {
-        'tid': init.transferId,
-        'message': e.toString(),
-      });
-    } finally {
-      await raf?.close();
-      if (payloadIterator == null) await iterator.cancel();
-      _busy = false;
-      _activeId = null;
+      return parse();
+    } catch (_) {
+      return null;
     }
-    return null;
   }
 
-  Future<void> _bestEffortSend(
+  Future<void> _sendControl(_Job job, MessageType type, Map<String, dynamic> payload) =>
+      _sendControlRaw(job.key, type, payload);
+
+  Future<void> _sendControlRaw(
+    Uint8List key,
     MessageType type,
-    Map<String, dynamic> data,
+    Map<String, dynamic> payload,
   ) async {
+    final bytes = ProtocolMessage(type: type, payload: payload).authenticatedBytes(key);
+    if (bytes.length > AppConstants.maxControlPayload) {
+      throw const TransferFailure('File details are too large to send');
+    }
+    await _sendControlBytes(bytes);
+  }
+
+  Future<void> _quietly(Future<void> Function() action) async {
     try {
-      await _send(type, data);
+      await action();
+    } catch (_) {
+      // Best effort: the connection may already be gone.
+    }
+  }
+
+  Future<void> _deleteQuietly(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
     } catch (_) {}
   }
 
-  void pause() {
-    _isPaused = true;
-    if (_busy) {
-      unawaited(_bestEffortSend(MessageType.pause, {'tid': _activeId}));
+  Future<String> _uniquePath(Directory directory, String name) async {
+    var candidate = p.join(directory.path, name);
+    var suffix = 1;
+    final base = p.basenameWithoutExtension(name);
+    final extension = p.extension(name);
+    while (await File(candidate).exists() || await Directory(candidate).exists()) {
+      candidate = p.join(directory.path, '$base (${suffix++})$extension');
     }
-    _notify();
+    return candidate;
   }
 
-  void resume() {
-    _isPaused = false;
-    if (_busy) {
-      unawaited(_bestEffortSend(MessageType.resume, {'tid': _activeId}));
+  TransferFailure _asFailure(Object error, {int? savedBytes}) {
+    if (error is TransferFailure) {
+      return savedBytes == null ? error : TransferFailure(error.message, savedBytes: savedBytes);
     }
-    _notify();
-  }
-
-  void cancel() {
-    _isCancelled = true;
-    _isPaused = false;
-    if (!_cancelSignal.isCompleted) _cancelSignal.complete();
-    if (_busy) {
-      unawaited(_bestEffortSend(MessageType.cancel, {'tid': _activeId}));
+    if (error is PlatformException) {
+      return TransferFailure(_humanize(error.message), savedBytes: savedBytes);
     }
-    _notify();
+    if (error is FileSystemException) {
+      return TransferFailure(
+        'Could not write the file: ${error.osError?.message ?? error.message}',
+        savedBytes: savedBytes,
+      );
+    }
+    return TransferFailure(_humanize(error.toString()), savedBytes: savedBytes);
   }
 
-  void onAckReceived(int index) {
-    _lastAckedChunk = max(index, _lastAckedChunk);
-    _notify();
+  static String _humanize(String? message) {
+    final text = (message ?? '').trim();
+    final lower = text.toLowerCase();
+    if (lower.isEmpty) return 'The transfer failed';
+    if (lower.contains('connection lost') ||
+        lower.contains('closed before') ||
+        lower.contains('broken pipe') ||
+        lower.contains('epipe') ||
+        lower.contains('not connected')) {
+      return 'The connection was lost';
+    }
+    if (lower.contains('integrity') || lower.contains('tampered')) {
+      return 'Data was corrupted in transit, so it was rejected';
+    }
+    if (lower.contains('changed')) return 'The file changed while it was being sent';
+    if (lower.contains('no longer available') || lower.contains('filenotfound')) {
+      return 'The original file is no longer available';
+    }
+    return text;
   }
 
-  static Future<String> computeFileHash(String path) => Isolate.run(() async {
-    final digest = await sha256.bind(File(path).openRead()).first;
-    return digest.toString();
-  });
   static String sanitizeFileName(String name) {
     var safe = name
         .replaceAll(RegExp(r'[/\\:*?"<>|\x00-\x1f]'), '_')
         .replaceAll('..', '_')
         .trim();
-    if (safe.isEmpty || safe == '.') safe = 'received_file';
-    return safe.length > 160 ? safe.substring(0, 160) : safe;
+    while (safe.startsWith('.')) {
+      safe = safe.substring(1);
+    }
+    if (safe.isEmpty) safe = 'received_file';
+    if (safe.length > 160) {
+      final extension = p.extension(safe);
+      final keep = extension.length < 20 ? extension : '';
+      safe = '${safe.substring(0, 160 - keep.length)}$keep';
+    }
+    return safe;
   }
 
-  static Future<Directory> _defaultReceiveDirectory() async {
+  static Future<Directory> defaultReceiveDirectory() async {
     if (Platform.isAndroid) {
       try {
-        final dir = Directory(
+        final directory = Directory(
           '/storage/emulated/0/Download/${AppConstants.receivedFolder}',
         );
-        await dir.create(recursive: true);
-        final probe = File(p.join(dir.path, '.write_probe'));
+        await directory.create(recursive: true);
+        final probe = File(p.join(directory.path, '.write_probe'));
         await probe.writeAsString('ok');
         await probe.delete();
-        return dir;
-      } catch (_) {}
+        return directory;
+      } catch (_) {
+        // Scoped storage without access: fall back to app storage below.
+      }
       final external = await getExternalStorageDirectory();
       if (external != null) {
         return Directory(p.join(external.path, AppConstants.receivedFolder));
@@ -641,8 +753,87 @@ class TransferService {
   }
 }
 
+class _Job {
+  _Job(this.id, this.key);
+
+  final String id;
+  final Uint8List key;
+  bool cancelled = false;
+  bool localPaused = false;
+  bool remotePaused = false;
+  bool remoteFailed = false;
+  Object? error;
+  int bytes = 0;
+  DateTime lastActivity = DateTime.now();
+  final speed = _SpeedMeter();
+
+  bool get paused => localPaused || remotePaused;
+
+  void touch() => lastActivity = DateTime.now();
+
+  void check() {
+    if (cancelled) throw const TransferCancelled();
+    final failure = error;
+    if (failure is TransferCancelled) throw failure;
+    if (failure is TransferFailure) throw failure;
+    if (failure != null) throw TransferFailure('$failure');
+  }
+}
+
+class _ReceiveState {
+  String? localDigest;
+  String? remoteDigest;
+  int? savedBytes;
+  DateTime lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime lastAck = DateTime.fromMillisecondsSinceEpoch(0);
+  void Function(TransferProgressStatus status)? emit;
+}
+
+/// Exponentially smoothed throughput.
+class _SpeedMeter {
+  int _bytes = 0;
+  DateTime? _at;
+  double bps = 0;
+
+  void reset(int bytes) {
+    _bytes = bytes;
+    _at = null;
+    bps = 0;
+  }
+
+  void add(int bytes, DateTime now) {
+    final at = _at;
+    if (at == null) {
+      _at = now;
+      _bytes = bytes;
+      return;
+    }
+    final elapsed = now.difference(at).inMilliseconds;
+    if (elapsed < 400) return;
+    final instant = max(0, bytes - _bytes) * 1000 / elapsed;
+    bps = bps == 0 ? instant : bps * 0.65 + instant * 0.35;
+    _at = now;
+    _bytes = bytes;
+  }
+}
+
 class TransferCancelled implements Exception {
   const TransferCancelled();
+
+  @override
+  String toString() => 'Transfer cancelled';
+}
+
+class TransferFailure implements Exception {
+  final String message;
+
+  /// Bytes kept on the receiver for resuming, when known.
+  final int? savedBytes;
+
+  const TransferFailure(this.message, {this.savedBytes});
+
+  @override
+  String toString() => message;
 }
 
 enum TransferProgressStatus {
@@ -657,44 +848,37 @@ enum TransferProgressStatus {
 
 class TransferProgress {
   final String transferId;
+  final String fileName;
+  final bool outgoing;
   final int bytesTransferred;
   final int totalBytes;
-  final int currentChunk;
-  final int totalChunks;
   final double speedBps;
   final TransferProgressStatus status;
   final String? errorMessage;
   final String? destinationPath;
+
   const TransferProgress({
     required this.transferId,
+    required this.fileName,
+    required this.outgoing,
     required this.bytesTransferred,
     required this.totalBytes,
-    required this.currentChunk,
-    required this.totalChunks,
     required this.speedBps,
     required this.status,
     this.errorMessage,
     this.destinationPath,
   });
+
   double get progressFraction => totalBytes > 0
       ? (bytesTransferred / totalBytes).clamp(0.0, 1.0)
       : (status == TransferProgressStatus.completed ? 1.0 : 0.0);
-  double get progressPercent => progressFraction * 100;
-  double? get eta =>
-      speedBps < 1024 ? null : max(0, totalBytes - bytesTransferred) / speedBps;
-  String get speedLabel {
-    if (speedBps < 1024) return '${speedBps.toStringAsFixed(0)} B/s';
-    if (speedBps < 1024 * 1024) {
-      return '${(speedBps / 1024).toStringAsFixed(1)} KB/s';
-    }
-    return '${(speedBps / (1024 * 1024)).toStringAsFixed(1)} MB/s';
-  }
 
-  String get etaLabel {
-    final seconds = eta?.ceil();
-    if (seconds == null) return '--';
-    if (seconds < 60) return '${seconds}s';
-    if (seconds < 3600) return '${seconds ~/ 60}m ${seconds % 60}s';
-    return '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m';
-  }
+  /// Seconds left, or null while the speed is unknown.
+  double? get eta => speedBps < 1024 || status == TransferProgressStatus.paused
+      ? null
+      : max(0, totalBytes - bytesTransferred) / speedBps;
+
+  String get speedLabel => formatSpeed(speedBps);
+
+  String get etaLabel => formatDuration(eta);
 }

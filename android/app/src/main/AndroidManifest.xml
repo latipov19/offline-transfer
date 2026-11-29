@@ -32,15 +32,14 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
-    <!-- ── STORAGE (API 21–28, coarse write) ────────────────────────── -->
+    <!-- ── STORAGE ──────────────────────────────────────────────────────
+         Files to send come from the system document picker (no permission).
+         Writing received files to Download/ needs this only up to Android 10
+         (API 29 uses requestLegacyExternalStorage). -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
+        android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
-    <!-- API 33+: granular media permissions -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+        android:maxSdkVersion="29" />
 
     <!-- ── FOREGROUND SERVICE (background transfers) ─────────────────── -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

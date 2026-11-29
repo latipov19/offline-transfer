@@ -1,435 +1,648 @@
+import 'dart:math' as math;
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../theme/app_theme.dart';
-import 'common_widgets.dart';
+import 'file_visuals.dart';
+import 'glass.dart';
 
+/// Pairing screen body: the QR code the sender scans.
 class ReceivePanel extends StatelessWidget {
-  final String qrData;
-  final String status;
-  final bool connected;
   const ReceivePanel({
     super.key,
     required this.qrData,
     required this.status,
+    this.deviceName,
     this.connected = false,
+    this.onRefresh,
   });
 
+  final String qrData;
+  final String status;
+  final String? deviceName;
+  final bool connected;
+  final VoidCallback? onRefresh;
+
   @override
-  Widget build(BuildContext context) => PageContent(
-    child: ListView(
-      padding: const EdgeInsets.all(24),
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    return GlassPage(
+      title: 'Receive',
+      subtitle: 'Let the sender scan this code. Files arrive encrypted, device to device.',
+      actions: [
+        if (onRefresh != null && !connected)
+          GlassIconButton(
+            icon: CupertinoIcons.arrow_clockwise,
+            tooltip: 'Refresh QR code',
+            onPressed: onRefresh,
+          ),
+      ],
       children: [
-        CyberBadge(
-          label: 'READY TO RECEIVE',
-          icon: Icons.south_west_rounded,
-          glowColor: AppTheme.color(context, AppTheme.primary),
-        ),
-        const SizedBox(height: 28),
-        Text(
-          'Your secure\nconnection',
-          style: TextStyle(
-            color: AppTheme.color(context, AppTheme.textPrimary),
-            fontSize: 30,
-            fontWeight: FontWeight.w700,
-            height: 1.2,
-          ),
-        ),
-        const SizedBox(height: 32),
         Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 280),
-            child: AspectRatio(
-              aspectRatio: 1,
-              child: RepaintBoundary(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(8),
-                  ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final side = math.min(constraints.maxWidth, 290.0);
+              return DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: Colors.white,
+                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(34)),
+                  shadows: [
+                    BoxShadow(
+                      color: c.brand[0].withValues(alpha: c.isDark ? 0.45 : 0.25),
+                      blurRadius: 40,
+                      offset: const Offset(0, 16),
+                    ),
+                  ],
+                ),
+                child: SizedBox.square(
+                  dimension: side,
                   child: Padding(
-                    padding: const EdgeInsets.all(18),
-                    child: qrData.isNotEmpty
-                        ? QrImageView(
-                            data: qrData,
-                            backgroundColor: Colors.white,
-                            padding: EdgeInsets.zero,
-                            errorCorrectionLevel: QrErrorCorrectLevel.M,
-                            semanticsLabel: 'Secure pairing QR code',
-                          )
-                        : const Center(
-                            child: CircularProgressIndicator(
-                              color: Color(0xFF284438),
+                    padding: const EdgeInsets.all(22),
+                    child: RepaintBoundary(
+                      child: qrData.isEmpty
+                          ? const Center(child: Spinner(color: Color(0xFF3A3A48), radius: 13))
+                          : QrImageView(
+                              data: qrData,
+                              padding: EdgeInsets.zero,
+                              backgroundColor: Colors.white,
+                              errorCorrectionLevel: QrErrorCorrectLevel.M,
+                              eyeStyle: const QrEyeStyle(
+                                eyeShape: QrEyeShape.square,
+                                color: Color(0xFF14142B),
+                              ),
+                              dataModuleStyle: const QrDataModuleStyle(
+                                dataModuleShape: QrDataModuleShape.circle,
+                                color: Color(0xFF14142B),
+                              ),
+                              semanticsLabel: 'Secure pairing QR code',
                             ),
-                          ),
+                    ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         ),
-        const SizedBox(height: 28),
-        Row(
-          children: [
-            Icon(
-              connected
-                  ? Icons.check_circle_outline_rounded
-                  : Icons.wifi_tethering_rounded,
-              color: AppTheme.color(context, AppTheme.primary),
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                status,
-                style: TextStyle(
-                  color: AppTheme.color(context, AppTheme.textSecondary),
-                  fontSize: 14,
-                  height: 1.4,
+        const SizedBox(height: 26),
+        Glass(
+          child: Row(
+            children: [
+              if (connected)
+                Icon(CupertinoIcons.checkmark_circle_fill, color: c.success, size: 22)
+              else
+                const Spinner(),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  status,
+                  style: AppText.subhead.copyWith(color: c.label),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-        const SizedBox(height: 28),
-        const Divider(),
-        const SizedBox(height: 20),
+        if (deviceName != null) ...[
+          const SizedBox(height: 14),
+          GlassSection(
+            dividerIndent: 60,
+            children: [
+              GlassRow(
+                leading: IconTile(icon: CupertinoIcons.device_phone_portrait, color: c.accent),
+                title: deviceName!,
+                subtitle: 'Visible to the sender as this name',
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 18),
         Wrap(
-          spacing: 12,
-          runSpacing: 12,
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
           children: [
-            CyberBadge(
-              label: 'Encrypted',
-              icon: Icons.lock_outline_rounded,
-              glowColor: AppTheme.color(context, AppTheme.primary),
+            StatusPill(label: 'AES-256-GCM', icon: CupertinoIcons.lock_fill, color: c.success),
+            StatusPill(label: 'No internet', icon: CupertinoIcons.wifi_slash, color: c.accent),
+            StatusPill(
+              label: 'Code refreshes itself',
+              icon: CupertinoIcons.timer,
+              color: c.secondaryLabel,
             ),
-            const CyberBadge(label: 'Offline', icon: Icons.wifi_off_rounded),
           ],
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
+/// Live transfer view.
 class TransferPanel extends StatelessWidget {
-  final String fileName;
-  final String bytesLabel;
-  final String speed;
-  final String eta;
-  final String peer;
-  final String status;
-  final String? queueLabel;
-  final double fraction;
-  final bool paused;
-  final VoidCallback onPause;
-  final VoidCallback onCancel;
-
   const TransferPanel({
     super.key,
+    required this.title,
+    required this.peerName,
+    required this.outgoing,
     required this.fileName,
-    required this.bytesLabel,
+    required this.fileLabel,
+    required this.fileFraction,
+    required this.overallFraction,
+    required this.overallLabel,
+    required this.status,
     required this.speed,
     required this.eta,
-    required this.peer,
-    required this.status,
-    this.queueLabel,
-    required this.fraction,
     required this.paused,
     required this.onPause,
     required this.onCancel,
+    this.queueLabel,
+    this.waiting = false,
+    this.wifiOff = false,
   });
 
+  final String title;
+  final String peerName;
+  final bool outgoing;
+  final String fileName;
+  final String fileLabel;
+  final double fileFraction;
+  final double overallFraction;
+  final String overallLabel;
+  final String status;
+  final String speed;
+  final String eta;
+  final String? queueLabel;
+  final bool paused;
+  final bool waiting;
+  final bool wifiOff;
+  final VoidCallback? onPause;
+  final VoidCallback onCancel;
+
   @override
-  Widget build(BuildContext context) => PageContent(
-    child: ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        Row(
-          children: [
-            const ConnectionDot(isConnected: true, size: 8),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                peer,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AppTheme.color(context, AppTheme.textSecondary),
-                  fontSize: 14,
-                ),
-              ),
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final width = MediaQuery.sizeOf(context).width;
+    final ring = (width * 0.62).clamp(180.0, 260.0);
+    final percent = (overallFraction.isFinite ? overallFraction.clamp(0.0, 1.0) : 0.0) * 100;
+    return GlassPage(
+      title: title,
+      largeTitle: false,
+      leading: GlassIconButton(
+        icon: CupertinoIcons.xmark,
+        tooltip: 'Cancel transfer',
+        onPressed: onCancel,
+      ),
+      bottom: Row(
+        children: [
+          Expanded(
+            child: GlassButton(
+              label: paused ? 'Resume' : 'Pause',
+              icon: paused ? CupertinoIcons.play_fill : CupertinoIcons.pause_fill,
+              kind: GlassButtonKind.secondary,
+              onPressed: waiting ? null : onPause,
             ),
-          ],
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: GlassButton(
+              label: 'Cancel',
+              icon: CupertinoIcons.stop_fill,
+              kind: GlassButtonKind.destructive,
+              onPressed: onCancel,
+            ),
+          ),
+        ],
+      ),
+      children: [
+        _PeerHeader(name: peerName, outgoing: outgoing),
+        const SizedBox(height: 22),
+        Center(
+          child: waiting
+              ? PulseHalo(
+                  size: ring,
+                  color: c.accent,
+                  child: Icon(
+                    outgoing ? CupertinoIcons.arrow_up : CupertinoIcons.arrow_down,
+                    size: 44,
+                    color: c.accent,
+                  ),
+                )
+              : ProgressRing(
+                  progress: overallFraction,
+                  size: ring,
+                  child: Padding(
+                    padding: EdgeInsets.all(ring * 0.16),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${percent.toStringAsFixed(percent >= 10 ? 0 : 1)}%',
+                            style: AppText.largeTitle.copyWith(
+                              color: c.label,
+                              fontSize: 50,
+                              fontFeatures: AppText.tabular,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            overallLabel,
+                            style: AppText.footnote.copyWith(
+                              color: c.secondaryLabel,
+                              fontFeatures: AppText.tabular,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
         ),
-        const SizedBox(height: 32),
-        GlassContainer(
+        const SizedBox(height: 14),
+        Center(
+          child: StatusPill(
+            label: paused ? 'Paused' : status,
+            icon: paused
+                ? CupertinoIcons.pause_circle_fill
+                : waiting
+                ? CupertinoIcons.hourglass
+                : CupertinoIcons.lock_shield_fill,
+            color: paused ? c.warning : c.accent,
+          ),
+        ),
+        const SizedBox(height: 22),
+        Glass(
           child: Row(
             children: [
-              Icon(fileIcon(fileName), color: fileColor(fileName), size: 32),
-              const SizedBox(width: 16),
+              FileGlyph(fileName: fileName.isEmpty ? 'file' : fileName),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      fileName.isEmpty ? 'Preparing file...' : fileName,
+                      fileName.isEmpty ? 'Preparing…' : fileName,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: AppTheme.color(context, AppTheme.textPrimary),
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
+                      style: AppText.headline.copyWith(color: c.label),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 4),
                     Text(
-                      bytesLabel,
-                      style: TextStyle(
-                        color: AppTheme.color(context, AppTheme.textSecondary),
-                        fontSize: 12,
+                      fileLabel,
+                      style: AppText.footnote.copyWith(
+                        color: c.secondaryLabel,
+                        fontFeatures: AppText.tabular,
                       ),
                     ),
+                    const SizedBox(height: 10),
+                    _ThinBar(value: fileFraction),
                   ],
                 ),
               ),
             ],
           ),
         ),
-        const SizedBox(height: 36),
-        Text(
-          paused ? 'Paused' : status,
-          style: TextStyle(
-            color: AppTheme.color(context, AppTheme.primary),
-            fontSize: 14,
-            fontWeight: FontWeight.w500,
-          ),
+        const SizedBox(height: 12),
+        _Metrics(
+          items: [
+            (CupertinoIcons.speedometer, 'Speed', speed),
+            (CupertinoIcons.timer, 'Time left', eta),
+            if (queueLabel != null) (CupertinoIcons.square_stack_3d_up, 'Files', queueLabel!),
+          ],
         ),
-        const SizedBox(height: 8),
-        Text(
-          '${((fraction.isFinite ? fraction.clamp(0, 1) : 0) * 100).toStringAsFixed(1)}%',
-          style: TextStyle(
-            color: AppTheme.color(context, AppTheme.textPrimary),
-            fontSize: 52,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        const SizedBox(height: 18),
-        TransferProgressBar(progress: fraction),
-        const SizedBox(height: 28),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final items = [
-              _Metric(
-                label: 'Transfer speed',
-                value: speed,
-                icon: Icons.speed_rounded,
-              ),
-              _Metric(
-                label: 'Time remaining',
-                value: eta,
-                icon: Icons.schedule_rounded,
-              ),
-            ];
-            if (constraints.maxWidth < 340 ||
-                MediaQuery.textScalerOf(context).scale(14) > 19) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [items[0], const SizedBox(height: 20), items[1]],
-              );
-            }
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: items[0]),
-                const SizedBox(width: 20),
-                Expanded(child: items[1]),
-              ],
-            );
-          },
-        ),
-        const SizedBox(height: 28),
-        const Divider(),
-        if (queueLabel != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 20),
-            child: Text(
-              queueLabel!,
-              style: TextStyle(
-                color: AppTheme.color(context, AppTheme.textSecondary),
-              ),
+        if (wifiOff) ...[
+          const SizedBox(height: 14),
+          Center(
+            child: StatusPill(
+              label: 'Wi-Fi is off. Turn it on for full speed.',
+              icon: CupertinoIcons.wifi_exclamationmark,
+              color: c.warning,
             ),
           ),
-        const SizedBox(height: 24),
-        Row(
-          children: [
-            Expanded(
-              child: GlowButton(
-                label: paused ? 'Resume' : 'Pause',
-                icon: paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                isSecondary: true,
-                onTap: onPause,
-              ),
-            ),
-            const SizedBox(width: 12),
-            IconButton.filledTonal(
-              tooltip: 'Cancel transfer',
-              onPressed: onCancel,
-              style: IconButton.styleFrom(
-                minimumSize: const Size(54, 54),
-                foregroundColor: AppTheme.color(context, AppTheme.error),
-                backgroundColor: AppTheme.color(
-                  context,
-                  AppTheme.error,
-                ).withValues(alpha: 0.08),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+        ],
+      ],
+    );
+  }
+}
+
+class _PeerHeader extends StatelessWidget {
+  const _PeerHeader({required this.name, required this.outgoing});
+
+  final String name;
+  final bool outgoing;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final initial = name.trim().isEmpty ? '?' : name.trim().characters.first.toUpperCase();
+    return Glass(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
+        children: [
+          DecoratedBox(
+            decoration: BoxDecoration(shape: BoxShape.circle, gradient: c.brandGradient),
+            child: SizedBox.square(
+              dimension: 40,
+              child: Center(
+                child: Text(
+                  initial,
+                  style: AppText.headline.copyWith(color: Colors.white),
                 ),
               ),
-              icon: const Icon(Icons.close_rounded),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  outgoing ? 'Sending to' : 'Receiving from',
+                  style: AppText.caption.copyWith(color: c.secondaryLabel),
+                ),
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.headline.copyWith(color: c.label),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Semantics(
+            label: 'Connected',
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: c.success,
+                boxShadow: [BoxShadow(color: c.success.withValues(alpha: 0.6), blurRadius: 8)],
+              ),
+              child: const SizedBox.square(dimension: 9),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ThinBar extends StatelessWidget {
+  const _ThinBar({required this.value});
+
+  final double value;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final v = value.isFinite ? value.clamp(0.0, 1.0) : 0.0;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(3),
+      child: SizedBox(
+        height: 5,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ColoredBox(color: c.isDark ? const Color(0x1FFFFFFF) : const Color(0x14000000)),
+            FractionallySizedBox(
+              alignment: Alignment.centerLeft,
+              widthFactor: v,
+              child: DecoratedBox(decoration: BoxDecoration(gradient: c.brandGradient)),
             ),
           ],
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
-class _Metric extends StatelessWidget {
-  final String label;
-  final String value;
-  final IconData icon;
-  const _Metric({required this.label, required this.value, required this.icon});
+class _Metrics extends StatelessWidget {
+  const _Metrics({required this.items});
+
+  final List<(IconData, String, String)> items;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    Widget tile((IconData, String, String) item) => Glass(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      radius: 22,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            icon,
-            color: AppTheme.color(context, AppTheme.textMuted),
-            size: 16,
-          ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              label,
-              style: TextStyle(
-                color: AppTheme.color(context, AppTheme.textMuted),
-                fontSize: 12,
+          Row(
+            children: [
+              Icon(item.$1, size: 14, color: c.secondaryLabel),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  item.$2,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.caption.copyWith(color: c.secondaryLabel),
+                ),
               ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              item.$3,
+              maxLines: 1,
+              style: AppText.title3.copyWith(color: c.label, fontFeatures: AppText.tabular),
             ),
           ),
         ],
       ),
-      const SizedBox(height: 10),
-      Text(
-        value,
-        style: TextStyle(
-          color: AppTheme.color(context, AppTheme.textPrimary),
-          fontSize: 22,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-    ],
-  );
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        final perRow = constraints.maxWidth / (scale * 110);
+        if (perRow >= items.length) {
+          return Row(
+            children: [
+              for (var i = 0; i < items.length; i++) ...[
+                if (i > 0) const SizedBox(width: 10),
+                Expanded(child: tile(items[i])),
+              ],
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const SizedBox(height: 10),
+              tile(items[i]),
+            ],
+          ],
+        );
+      },
+    );
+  }
 }
 
+/// A file listed on the result screen.
+class ResultFile {
+  const ResultFile({required this.name, required this.size, this.path});
+
+  final String name;
+  final String size;
+  final String? path;
+}
+
+/// Completion or interruption summary.
 class TransferResultPanel extends StatelessWidget {
-  final bool completed;
-  final String fileName;
-  final String? savedLabel;
-  final double? fraction;
-  final VoidCallback onHome;
-  final VoidCallback? onRetry;
-  final VoidCallback? onOpen;
   const TransferResultPanel({
     super.key,
     required this.completed,
-    required this.fileName,
+    required this.headline,
+    required this.message,
+    required this.onDone,
+    this.files = const [],
+    this.facts = const [],
     this.savedLabel,
-    this.fraction,
-    required this.onHome,
-    this.onRetry,
     this.onOpen,
   });
 
+  final bool completed;
+  final String headline;
+  final String message;
+  final List<ResultFile> files;
+  final List<(IconData, String)> facts;
+  final String? savedLabel;
+  final VoidCallback onDone;
+  final void Function(ResultFile file)? onOpen;
+
   @override
-  Widget build(BuildContext context) => PageContent(
-    child: ListView(
-      padding: const EdgeInsets.fromLTRB(24, 56, 24, 24),
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final tone = completed ? c.success : c.warning;
+    return GlassPage(
+      title: completed ? 'Complete' : 'Interrupted',
+      largeTitle: false,
+      leading: const SizedBox.shrink(),
+      bottom: GlassButton(
+        label: completed ? 'Done' : 'Back to home',
+        icon: completed ? CupertinoIcons.checkmark_alt : CupertinoIcons.house_fill,
+        onPressed: onDone,
+      ),
       children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Icon(
-            completed
-                ? Icons.check_circle_outline_rounded
-                : Icons.wifi_off_rounded,
-            size: 72,
-            color: completed
-                ? AppTheme.color(context, AppTheme.primary)
-                : AppTheme.color(context, AppTheme.warning),
-          ),
-        ),
-        const SizedBox(height: 28),
+        const SizedBox(height: 8),
+        Center(child: _ResultBadge(completed: completed, color: tone)),
+        const SizedBox(height: 22),
         Text(
-          completed ? 'Transfer complete' : 'Connection interrupted',
-          style: TextStyle(
-            color: AppTheme.color(context, AppTheme.textPrimary),
-            fontSize: 30,
-            fontWeight: FontWeight.w700,
-          ),
+          headline,
+          textAlign: TextAlign.center,
+          style: AppText.title1.copyWith(color: c.label),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
         Text(
-          completed ? fileName : 'Reconnect to continue your transfer.',
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: AppTheme.color(context, AppTheme.textSecondary),
-            fontSize: 15,
-            height: 1.5,
-          ),
+          message,
+          textAlign: TextAlign.center,
+          style: AppText.subhead.copyWith(color: c.secondaryLabel),
         ),
-        const SizedBox(height: 28),
-        if (completed)
-          CyberBadge(
-            label: 'SHA-256 verified',
-            icon: Icons.verified_outlined,
-            glowColor: AppTheme.color(context, AppTheme.primary),
+        if (facts.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final fact in facts)
+                StatusPill(label: fact.$2, icon: fact.$1, color: c.accent),
+            ],
           ),
-        if (!completed && fraction != null) ...[
-          TransferProgressBar(progress: fraction!),
-          const SizedBox(height: 12),
-          Text(
-            savedLabel ?? '',
-            style: TextStyle(
-              color: AppTheme.color(context, AppTheme.textSecondary),
+        ],
+        if (savedLabel != null) ...[
+          const SizedBox(height: 20),
+          Glass(
+            tint: c.accent,
+            child: Row(
+              children: [
+                Icon(CupertinoIcons.arrow_clockwise_circle_fill, color: c.accent, size: 26),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    savedLabel!,
+                    style: AppText.subhead.copyWith(color: c.label),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
-        const SizedBox(height: 36),
-        if (onRetry != null)
-          GlowButton(
-            label: 'Reconnect',
-            icon: Icons.refresh_rounded,
-            onTap: onRetry,
+        if (files.isNotEmpty) ...[
+          const SizedBox(height: 24),
+          GlassSection(
+            header: files.length == 1 ? 'File' : '${files.length} files',
+            dividerIndent: 66,
+            children: [
+              for (final file in files)
+                GlassRow(
+                  leading: FileGlyph(fileName: file.name, size: 36),
+                  title: file.name,
+                  subtitle: file.size,
+                  onTap: onOpen != null && file.path != null ? () => onOpen!(file) : null,
+                  trailing: onOpen != null && file.path != null
+                      ? Text(
+                          'Open',
+                          style: AppText.subhead.copyWith(
+                            color: c.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      : Icon(
+                          CupertinoIcons.checkmark_seal_fill,
+                          color: completed ? c.success : c.tertiaryLabel,
+                          size: 20,
+                        ),
+                ),
+            ],
           ),
-        if (onOpen != null)
-          GlowButton(
-            label: 'Open file',
-            icon: Icons.open_in_new_rounded,
-            onTap: onOpen,
-          ),
-        const SizedBox(height: 12),
-        GlowButton(
-          label: 'Back to home',
-          icon: Icons.home_outlined,
-          isSecondary: true,
-          onTap: onHome,
-        ),
+        ],
       ],
+    );
+  }
+}
+
+class _ResultBadge extends StatelessWidget {
+  const _ResultBadge({required this.completed, required this.color});
+
+  final bool completed;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+    tween: Tween(begin: 0.6, end: 1),
+    duration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 650),
+    curve: Curves.elasticOut,
+    builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.lerp(color, Colors.white, 0.25)!, color],
+        ),
+        boxShadow: [
+          BoxShadow(color: color.withValues(alpha: 0.45), blurRadius: 36, offset: const Offset(0, 14)),
+        ],
+      ),
+      child: SizedBox.square(
+        dimension: 104,
+        child: Icon(
+          completed ? CupertinoIcons.checkmark_alt : CupertinoIcons.exclamationmark,
+          color: Colors.white,
+          size: 54,
+        ),
+      ),
     ),
   );
 }

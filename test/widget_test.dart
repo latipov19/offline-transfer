@@ -1,236 +1,184 @@
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:flutter_test/flutter_test.dart';
 
+import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_transfer/core/constants/app_constants.dart';
+import 'package:offline_transfer/core/utils/app_utils.dart';
 import 'package:offline_transfer/models/pairing_info.dart';
-import 'package:offline_transfer/models/transfer_chunk.dart';
+import 'package:offline_transfer/models/protocol.dart';
 import 'package:offline_transfer/services/encryption_service.dart';
+import 'package:offline_transfer/services/transfer_service.dart';
+import 'package:offline_transfer/widgets/file_visuals.dart';
 
 void main() {
   group('EncryptionService', () {
     final enc = EncryptionService.instance;
 
-    test('generateKey produces 32 bytes', () {
+    test('generates distinct 256-bit keys', () {
+      final a = enc.generateKey();
+      final b = enc.generateKey();
+      expect(a.length, 32);
+      expect(a, isNot(equals(b)));
+    });
+
+    test('key encoding round-trips', () {
       final key = enc.generateKey();
-      expect(key.length, equals(32));
-    });
-
-    test('generateIV produces 12 bytes', () {
-      final iv = enc.generateIV();
-      expect(iv.length, equals(12));
-    });
-
-    test('encrypt → decrypt roundtrip', () {
-      final key = enc.generateKey();
-      final plaintext = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);
-      final chunk = enc.encrypt(plaintext, key);
-      final decrypted = enc.decrypt(chunk, key);
-      expect(decrypted, equals(plaintext));
-    });
-
-    test('decrypt with wrong key throws EncryptionException', () {
-      final key1 = enc.generateKey();
-      final key2 = enc.generateKey();
-      final plaintext = Uint8List.fromList([10, 20, 30]);
-      final chunk = enc.encrypt(plaintext, key1);
-      expect(() => enc.decrypt(chunk, key2), throwsA(isA<EncryptionException>()));
-    });
-
-    test('serialize and deserialize chunk', () {
-      final key = enc.generateKey();
-      final plaintext = Uint8List.fromList(List.generate(100, (i) => i));
-      final chunk = enc.encrypt(plaintext, key);
-      final serialized = enc.serializeChunk(chunk);
-      final deserialized = enc.deserializeChunk(serialized);
-      final decrypted = enc.decrypt(deserialized, key);
-      expect(decrypted, equals(plaintext));
-    });
-
-    test('computeHash is deterministic', () {
-      final data = Uint8List.fromList([1, 2, 3, 4, 5]);
-      final h1 = enc.computeHash(data);
-      final h2 = enc.computeHash(data);
-      expect(h1, equals(h2));
-    });
-
-    test('verifyHash returns true for matching hash', () {
-      final data = Uint8List.fromList([255, 128, 64]);
-      final hash = enc.computeHash(data);
-      expect(enc.verifyHash(data, hash), isTrue);
-    });
-
-    test('verifyHash returns false for corrupted data', () {
-      final data = Uint8List.fromList([255, 128, 64]);
-      final hash = enc.computeHash(data);
-      final corrupted = Uint8List.fromList([255, 0, 64]); // byte changed
-      expect(enc.verifyHash(corrupted, hash), isFalse);
-    });
-
-    test('encodeKey and decodeKey roundtrip', () {
-      final key = enc.generateKey();
-      final encoded = enc.encodeKey(key);
-      final decoded = enc.decodeKey(encoded);
-      expect(decoded, equals(key));
+      expect(enc.decodeKey(enc.encodeKey(key)), equals(key));
     });
   });
 
   group('PairingInfo', () {
-    test('toQrString and fromQrString roundtrip', () {
-      final pairing = PairingInfo.generate(
-        sessionId: 'test-session-123',
-        deviceId: 'device-abc',
-        deviceName: 'Test Phone',
-      );
-      final qr = pairing.toQrString();
+    PairingInfo pairing() => PairingInfo.generate(
+      sessionId: 'test-session-123',
+      deviceId: 'device-abc',
+      deviceName: 'Test Phone',
+    );
+
+    test('QR string round-trips', () {
+      final original = pairing();
+      final qr = original.toQrString();
       expect(qr.startsWith(AppConstants.qrPrefix), isTrue);
-
       final parsed = PairingInfo.fromQrString(qr);
-      expect(parsed.sessionId, equals(pairing.sessionId));
-      expect(parsed.deviceId, equals(pairing.deviceId));
-      expect(parsed.deviceName, equals(pairing.deviceName));
-      expect(parsed.protocolVersion, equals(pairing.protocolVersion));
-      expect(parsed.sessionKey, equals(pairing.sessionKey));
+      expect(parsed.sessionId, original.sessionId);
+      expect(parsed.deviceId, original.deviceId);
+      expect(parsed.deviceName, original.deviceName);
+      expect(parsed.protocolVersion, AppConstants.protocolVersion);
+      expect(parsed.sessionKey, original.sessionKey);
     });
 
-    test('fromQrString throws on invalid prefix', () {
-      expect(
-        () => PairingInfo.fromQrString('INVALID:data'),
-        throwsA(isA<FormatException>()),
-      );
+    test('rejects foreign QR codes', () {
+      expect(() => PairingInfo.fromQrString('INVALID:data'), throwsFormatException);
     });
 
-    test('isValid returns true for fresh QR', () {
-      final p = PairingInfo.generate(
-        sessionId: 'sid',
-        deviceId: 'did',
-        deviceName: 'name',
-      );
-      expect(p.isValid, isTrue);
+    test('fresh codes are valid and carry a 32-byte key', () {
+      final info = pairing();
+      expect(info.isValid, isTrue);
+      expect(info.keyBytes, equals(base64Url.decode(info.sessionKey)));
+      expect(info.keyBytes.length, 32);
     });
 
-    test('keyBytes matches decoded sessionKey', () {
-      final p = PairingInfo.generate(
-        sessionId: 'sid',
-        deviceId: 'did',
-        deviceName: 'Phone',
+    test('expired codes are invalid', () {
+      final old = PairingInfo(
+        sessionId: 's',
+        deviceId: 'd',
+        deviceName: 'n',
+        protocolVersion: AppConstants.protocolVersion,
+        sessionKey: pairing().sessionKey,
+        timestamp: DateTime.now()
+            .subtract(AppConstants.qrLifetime + const Duration(seconds: 1))
+            .millisecondsSinceEpoch,
       );
-      expect(p.keyBytes, equals(base64Url.decode(p.sessionKey)));
-    });
-
-    test('keyBytes length is 32', () {
-      final p = PairingInfo.generate(
-        sessionId: 'sid',
-        deviceId: 'did',
-        deviceName: 'Phone',
-      );
-      expect(p.keyBytes.length, equals(32));
+      expect(old.isValid, isFalse);
+      expect(old.isSameProtocol, isTrue);
     });
   });
 
-  group('TransferChunk', () {
-    test('calculateTotalChunks for exact multiple', () {
-      final size = AppConstants.chunkSize * 5;
-      expect(TransferChunk.calculateTotalChunks(size), equals(5));
-    });
-
-    test('calculateTotalChunks rounds up', () {
-      final size = AppConstants.chunkSize * 3 + 1;
-      expect(TransferChunk.calculateTotalChunks(size), equals(4));
-    });
-
-    test('calculateTotalChunks for empty file', () {
-      expect(TransferChunk.calculateTotalChunks(0), equals(1));
-    });
-
-    test('calculateTotalChunks for single byte', () {
-      expect(TransferChunk.calculateTotalChunks(1), equals(1));
-    });
-
-    test('toJson and fromJson roundtrip', () {
-      const chunk = TransferChunk(
-        transferId: 'tid-1',
-        chunkIndex: 5,
-        totalChunks: 10,
-        offset: 5 * 256 * 1024,
-        length: 256 * 1024,
-        fileSize: 10 * 256 * 1024,
-        fileName: 'test.mp4',
-      );
-      final json = chunk.toJson();
-      final parsed = TransferChunk.fromJson(json);
-      expect(parsed.transferId, equals(chunk.transferId));
-      expect(parsed.chunkIndex, equals(chunk.chunkIndex));
-      expect(parsed.totalChunks, equals(chunk.totalChunks));
-      expect(parsed.offset, equals(chunk.offset));
-    });
-  });
-
-  group('ProtocolMessage', () {
-    test('serialize and deserialize', () {
-      final msg = ProtocolMessage(
-        type: MessageType.transferInit,
-        payload: {'key': 'value', 'num': 42},
-      );
-      final bytes = msg.toBytes();
-      final parsed = ProtocolMessage.fromBytes(bytes);
-      expect(parsed.type, equals(MessageType.transferInit));
-      expect(parsed.payload['key'], equals('value'));
-      expect(parsed.payload['num'], equals(42));
-    });
-
-    test('throws on empty bytes', () {
-      expect(
-        () => ProtocolMessage.fromBytes(Uint8List(0)),
-        throwsA(isA<FormatException>()),
-      );
-    });
-
-    test('all message types serialize correctly', () {
+  group('Protocol', () {
+    test('every message type survives authentication', () {
+      final key = EncryptionService.instance.generateKey();
       for (final type in MessageType.values) {
-        final msg = ProtocolMessage(type: type, payload: {'t': type.index});
-        final bytes = msg.toBytes();
-        final parsed = ProtocolMessage.fromBytes(bytes);
-        expect(parsed.type, equals(type));
+        final bytes = ProtocolMessage(type: type, payload: {'tid': 'x', 'n': type.index})
+            .authenticatedBytes(key);
+        final parsed = ProtocolMessage.fromAuthenticatedBytes(bytes, key);
+        expect(parsed.type, type);
+        expect(parsed.payload['n'], type.index);
+        expect(parsed.transferId, 'x');
       }
     });
+
+    test('rejects empty and unknown messages', () {
+      expect(() => ProtocolMessage.fromBytes(Uint8List(0)), throwsFormatException);
+      expect(
+        () => ProtocolMessage.fromBytes(Uint8List.fromList([250, 123, 125])),
+        throwsFormatException,
+      );
+    });
+
+    test('payload models round-trip', () {
+      const init = TransferInitPayload(
+        transferId: 'tid',
+        fileName: 'video.mp4',
+        fileSize: 5 * 1024 * 1024 * 1024,
+        mimeType: 'video/mp4',
+      );
+      final parsed = TransferInitPayload.fromJson(init.toJson());
+      expect(parsed.fileSize, init.fileSize);
+      expect(parsed.mimeType, 'video/mp4');
+      final batch = BatchPayload.fromJson(
+        const BatchPayload(fileCount: 3, totalBytes: 99).toJson(),
+      );
+      expect(batch.fileCount, 3);
+      final hello = HelloPayload.fromJson(
+        const HelloPayload(protocolVersion: 3, deviceId: 'a', deviceName: 'b').toJson(),
+      );
+      expect(hello.deviceName, 'b');
+    });
+
+    test('control messages stay far below the Nearby BYTES limit', () {
+      final key = EncryptionService.instance.generateKey();
+      final bytes = ProtocolMessage(
+        type: MessageType.transferInit,
+        payload: TransferInitPayload(
+          transferId: 'f' * 36,
+          fileName: 'n' * 255,
+          fileSize: 1 << 40,
+          mimeType: 'application/octet-stream',
+        ).toJson(),
+      ).authenticatedBytes(key);
+      expect(bytes.length, lessThan(AppConstants.maxControlPayload));
+    });
   });
 
-  group('Filename sanitization (via TransferService logic)', () {
-    String sanitize(String name) {
-      String safe = name
-          .replaceAll(RegExp(r'[/\\:*?"<>|]'), '_')
-          .replaceAll('..', '_')
-          .trim();
-      if (safe.isEmpty) safe = 'received_file';
-      if (safe.length > 200) safe = safe.substring(0, 200);
-      return safe;
-    }
+  group('Records', () {
+    test('record count rounds up and is never zero', () {
+      expect(AppConstants.recordCount(0), 1);
+      expect(AppConstants.recordCount(1), 1);
+      expect(AppConstants.recordCount(AppConstants.recordSize), 1);
+      expect(AppConstants.recordCount(AppConstants.recordSize + 1), 2);
+      // 20 GiB stays well within the native 32-bit record index.
+      expect(AppConstants.recordCount(20 << 30), 20 * 1024);
+    });
+  });
 
-    test('removes path traversal', () {
-      expect(sanitize('../../malicious.txt'), isNot(contains('..')));
+  group('Formatting', () {
+    test('bytes', () {
+      expect(formatBytes(512), '512 B');
+      expect(formatBytes(1536), '1.5 KB');
+      expect(formatBytes(5 * 1024 * 1024), '5.0 MB');
+      expect(formatBytes(3 * 1024 * 1024 * 1024), '3.00 GB');
     });
 
-    test('removes slashes', () {
-      expect(sanitize('/etc/passwd'), isNot(contains('/')));
+    test('speed and duration', () {
+      expect(formatSpeed(0), '—');
+      expect(formatSpeed(18.4 * 1024 * 1024), '18.4 MB/s');
+      expect(formatDuration(null), '—');
+      expect(formatDuration(42), '42s');
+      expect(formatDuration(185), '3m 05s');
+      expect(formatDuration(4320), '1h 12m');
     });
 
-    test('removes dangerous chars', () {
-      expect(sanitize('file*name?.txt'), isNot(contains('*')));
-      expect(sanitize('file*name?.txt'), isNot(contains('?')));
+    test('progress exposes fraction and ETA', () {
+      const progress = TransferProgress(
+        transferId: 't',
+        fileName: 'f',
+        outgoing: true,
+        bytesTransferred: 50,
+        totalBytes: 200,
+        speedBps: 10 * 1024,
+        status: TransferProgressStatus.transferring,
+      );
+      expect(progress.progressFraction, 0.25);
+      expect(progress.eta, closeTo(150 / (10 * 1024), 1e-9));
     });
+  });
 
-    test('empty name returns default', () {
-      expect(sanitize(''), equals('received_file'));
-    });
-
-    test('normal name unchanged', () {
-      expect(sanitize('video.mp4'), equals('video.mp4'));
-    });
-
-    test('long name truncated to 200', () {
-      final long = 'a' * 250;
-      expect(sanitize(long).length, equals(200));
+  group('File kinds', () {
+    test('maps extensions case-insensitively', () {
+      expect(fileKindOf('Holiday.JPG'), FileKind.image);
+      expect(fileKindOf('clip.mkv'), FileKind.video);
+      expect(fileKindOf('app.apk'), FileKind.app);
+      expect(fileKindOf('README'), FileKind.other);
+      expect(mimeTypesFor(FileKind.video), ['video/*']);
     });
   });
 }

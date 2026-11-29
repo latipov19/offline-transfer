@@ -1,10 +1,9 @@
-﻿/// Utility helpers for Offline Transfer.
+﻿/// Formatting helpers for Offline Transfer.
 library;
 
-import 'dart:math';
-
-/// Returns human-readable file size string.
+/// Human-readable size: 512 B, 12.4 KB, 3.1 MB, 1.20 GB.
 String formatBytes(int bytes) {
+  if (bytes < 0) return '—';
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
   if (bytes < 1024 * 1024 * 1024) {
@@ -13,34 +12,23 @@ String formatBytes(int bytes) {
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
 
-/// Sanitize a filename from remote source to prevent path traversal.
-String sanitizeFileName(String name) {
-  String safe = name
-      .replaceAll(RegExp(r'[/\\:*?"<>|]'), '_')
-      .replaceAll('..', '_')
-      .trim();
-  if (safe.isEmpty) safe = 'received_file';
-  if (safe.length > 200) safe = safe.substring(0, 200);
-  return safe;
+/// Throughput in bytes per second, e.g. "18.4 MB/s".
+String formatSpeed(double bytesPerSecond) {
+  if (!bytesPerSecond.isFinite || bytesPerSecond <= 0) return '—';
+  if (bytesPerSecond < 1024) return '${bytesPerSecond.toStringAsFixed(0)} B/s';
+  if (bytesPerSecond < 1024 * 1024) {
+    return '${(bytesPerSecond / 1024).toStringAsFixed(0)} KB/s';
+  }
+  return '${(bytesPerSecond / (1024 * 1024)).toStringAsFixed(1)} MB/s';
 }
 
-/// Returns a formatted ETA string from remaining bytes and speed (bytes/sec).
-String formatEta(int remainingBytes, double speedBps) {
-  if (speedBps <= 0) return '--:--';
-  final seconds = remainingBytes / speedBps;
-  if (seconds.isInfinite || seconds.isNaN) return '--:--';
-  if (seconds > 3600) {
-    final h = (seconds / 3600).floor();
-    final m = ((seconds % 3600) / 60).floor();
-    return '${h}h ${m}m';
+/// Remaining time, e.g. "45s", "3m 05s", "1h 12m"; "—" when unknown.
+String formatDuration(double? seconds) {
+  if (seconds == null || !seconds.isFinite || seconds < 0) return '—';
+  final total = seconds.ceil();
+  if (total < 60) return '${total}s';
+  if (total < 3600) {
+    return '${total ~/ 60}m ${(total % 60).toString().padLeft(2, '0')}s';
   }
-  if (seconds > 60) {
-    final m = (seconds / 60).floor();
-    final s = (seconds % 60).floor();
-    return '${m}m ${s}s';
-  }
-  return '${seconds.floor()}s';
+  return '${total ~/ 3600}h ${((total % 3600) ~/ 60).toString().padLeft(2, '0')}m';
 }
-
-/// Random integer between min (inclusive) and max (exclusive).
-int randomInt(int min, int max) => min + Random().nextInt(max - min);

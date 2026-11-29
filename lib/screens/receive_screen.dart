@@ -1,15 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
-
-import '../widgets/transfer_panels.dart';
-
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/pairing_info.dart';
 import '../services/nearby_service.dart';
 import '../services/storage_service.dart';
-import '../theme/app_theme.dart';
+import '../widgets/transfer_panels.dart';
 import 'transfer_screen.dart';
 
 class ReceiveScreen extends StatefulWidget {
@@ -21,149 +19,110 @@ class ReceiveScreen extends StatefulWidget {
 
 class _ReceiveScreenState extends State<ReceiveScreen> {
   String _qrData = '';
-  String _statusText = 'Generating QR code...';
-  bool _isConnected = false;
-
-  StreamSubscription? _connectionSub;
-  StreamSubscription? _payloadSub;
-
-  Timer? _qrRefreshTimer;
-  bool _hasNavigated = false;
+  String _status = 'Preparing a secure code…';
+  String? _deviceName;
+  bool _connected = false;
+  bool _navigated = false;
+  StreamSubscription<String>? _connectionSub;
+  Timer? _refreshTimer;
 
   @override
   void initState() {
     super.initState();
-    _initReceiver();
+    _start();
   }
 
   @override
   void dispose() {
     _connectionSub?.cancel();
-    _payloadSub?.cancel();
-    _qrRefreshTimer?.cancel();
-    if (!_hasNavigated) {
-      NearbyService.instance.stopAll();
-    }
+    _refreshTimer?.cancel();
+    if (!_navigated) NearbyService.instance.stopAll();
     super.dispose();
   }
 
-  Future<void> _initReceiver() async {
+  Future<void> _start() async {
     try {
       final deviceId = await StorageService.instance.getDeviceId();
       final deviceName = await StorageService.instance.getDeviceName();
       final sessionId = const Uuid().v4();
-
-      final pairingInfo = PairingInfo.generate(
+      final pairing = PairingInfo.generate(
         sessionId: sessionId,
         deviceId: deviceId,
         deviceName: deviceName,
       );
-
-      NearbyService.instance.setSession(
-        sessionId: sessionId,
-        sessionKey: pairingInfo.keyBytes,
-      );
-
-      if (mounted) {
-        setState(() {
-          _qrData = pairingInfo.toQrString();
-          _statusText = 'Show this QR to sender device';
-        });
-      }
-
+      NearbyService.instance.setSession(sessionId: sessionId, sessionKey: pairing.keyBytes);
       if (!mounted) return;
-      _connectionSub?.cancel();
-      _connectionSub = NearbyService.instance.connectionStream.listen(
-        _onConnected,
-      );
+      setState(() {
+        _qrData = pairing.toQrString();
+        _deviceName = deviceName;
+        _status = 'Starting…';
+      });
+
+      await _connectionSub?.cancel();
+      _connectionSub = NearbyService.instance.connectionStream.listen(_onConnected);
       await NearbyService.instance.startAdvertising(
         deviceName: deviceName,
         sessionId: sessionId,
         onConnectionRequest: _onConnectionRequest,
       );
+      if (mounted) setState(() => _status = 'Waiting for the sender to scan…');
 
-      if (mounted) {
-        setState(() => _statusText = 'Advertising... Ready to pair');
-      }
-
-      _qrRefreshTimer?.cancel();
-      _qrRefreshTimer = Timer(const Duration(minutes: 4), () {
-        if (mounted && !_isConnected) _refreshQr();
+      // Codes expire after 5 minutes; rotate a little earlier.
+      _refreshTimer?.cancel();
+      _refreshTimer = Timer(const Duration(minutes: 4), () {
+        if (mounted && !_connected) _refresh();
       });
     } catch (e) {
-      if (mounted) setState(() => _statusText = 'Error: $e');
+      if (mounted) {
+        setState(
+          () => _status = 'Could not start. Make sure Bluetooth and Wi-Fi are on, then refresh.',
+        );
+      }
     }
   }
 
-  Future<void> _refreshQr() async {
-    if (!mounted || _isConnected) return;
+  Future<void> _refresh() async {
+    if (!mounted || _connected) return;
     setState(() {
       _qrData = '';
-      _statusText = 'Refreshing QR...';
+      _status = 'Refreshing code…';
     });
+    _refreshTimer?.cancel();
+    await _connectionSub?.cancel();
     await NearbyService.instance.stopAll();
-    _connectionSub?.cancel();
-    _payloadSub?.cancel();
-    _qrRefreshTimer?.cancel();
-    await _initReceiver();
+    await _start();
   }
 
   void _onConnectionRequest(String endpointId, String endpointName) {
     NearbyService.instance.acceptConnection(endpointId: endpointId);
-    if (mounted) {
-      setState(() => _statusText = 'Pairing with $endpointName...');
-    }
+    if (mounted) setState(() => _status = 'Pairing securely…');
   }
 
   void _onConnected(String endpointId) {
-    if (!mounted || _hasNavigated) return;
-    _hasNavigated = true;
-    _isConnected = true;
+    if (!mounted || _navigated) return;
+    _navigated = true;
+    _connected = true;
+    _refreshTimer?.cancel();
     _connectionSub?.cancel();
-    _payloadSub?.cancel();
-    _qrRefreshTimer?.cancel();
-
-    // CRITICAL: Stop advertising immediately so Wi-Fi Direct channel is dedicated to transfer
+    HapticFeedback.mediumImpact();
     NearbyService.instance.stopAdvertising();
-
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
+    Navigator.of(context).pushReplacement(
+      CupertinoPageRoute<void>(
         builder: (_) => TransferScreen(
           isReceiver: true,
           sessionKey: NearbyService.instance.sessionKey!,
-          peerName:
-              NearbyService.instance.connectedDeviceName ?? 'Sender Device',
+          peerName: NearbyService.instance.connectedDeviceName ?? 'Sender',
         ),
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppTheme.color(context, AppTheme.background),
-    appBar: AppBar(
-      title: const Text('Receive files'),
-      leading: IconButton(
-        tooltip: 'Back',
-        icon: const Icon(Icons.arrow_back_rounded),
-        onPressed: () => Navigator.pop(context),
-      ),
-      actions: [
-        if (!_isConnected)
-          IconButton(
-            tooltip: 'Refresh QR code',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _refreshQr,
-          ),
-      ],
-    ),
-    body: SafeArea(
-      child: ReceivePanel(
-        qrData: _qrData,
-        status: _statusText,
-        connected: _isConnected,
-      ),
-    ),
+  Widget build(BuildContext context) => ReceivePanel(
+    qrData: _qrData,
+    status: _status,
+    deviceName: _deviceName,
+    connected: _connected,
+    onRefresh: _refresh,
   );
 }

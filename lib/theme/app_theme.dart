@@ -1,350 +1,334 @@
+import 'dart:ui' show FontFeature, lerpDouble;
+
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-/// Shared colors and compact Material styling for transfer screens.
+/// Liquid-glass palette: a vivid aurora behind translucent, rim-lit surfaces.
+@immutable
+class GlassPalette extends ThemeExtension<GlassPalette> {
+  const GlassPalette({
+    required this.brightness,
+    required this.base,
+    required this.aurora,
+    required this.auroraStrength,
+    required this.glass,
+    required this.glassStrong,
+    required this.rimLight,
+    required this.rimShade,
+    required this.label,
+    required this.secondaryLabel,
+    required this.tertiaryLabel,
+    required this.separator,
+    required this.accent,
+    required this.success,
+    required this.warning,
+    required this.danger,
+    required this.shadow,
+    required this.barTint,
+    required this.brand,
+  });
+
+  final Brightness brightness;
+  final Color base;
+  final List<Color> aurora;
+  final double auroraStrength;
+  final Color glass;
+  final Color glassStrong;
+  final Color rimLight;
+  final Color rimShade;
+  final Color label;
+  final Color secondaryLabel;
+  final Color tertiaryLabel;
+  final Color separator;
+  final Color accent;
+  final Color success;
+  final Color warning;
+  final Color danger;
+  final Color shadow;
+  final Color barTint;
+  final List<Color> brand;
+
+  bool get isDark => brightness == Brightness.dark;
+
+  LinearGradient get brandGradient => LinearGradient(
+    colors: brand,
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+  );
+
+  static const dark = GlassPalette(
+    brightness: Brightness.dark,
+    base: Color(0xFF04050B),
+    aurora: [
+      Color(0xFF6A4BFF),
+      Color(0xFF1B74FF),
+      Color(0xFF16C79A),
+      Color(0xFFD9418F),
+    ],
+    auroraStrength: 0.62,
+    glass: Color(0x17FFFFFF),
+    glassStrong: Color(0x2BFFFFFF),
+    rimLight: Color(0x66FFFFFF),
+    rimShade: Color(0x0DFFFFFF),
+    label: Color(0xFFF5F5F7),
+    secondaryLabel: Color(0xA6EBEBF5),
+    tertiaryLabel: Color(0x5CEBEBF5),
+    separator: Color(0x24FFFFFF),
+    accent: Color(0xFF3D9BFF),
+    success: Color(0xFF32D74B),
+    warning: Color(0xFFFFD60A),
+    danger: Color(0xFFFF453A),
+    shadow: Color(0x8C000000),
+    barTint: Color(0x9904050B),
+    brand: [Color(0xFF7B5CFF), Color(0xFF2F7BFF), Color(0xFF12C2A8)],
+  );
+
+  static const light = GlassPalette(
+    brightness: Brightness.light,
+    base: Color(0xFFEEF0F7),
+    aurora: [
+      Color(0xFFA996FF),
+      Color(0xFF8DBBFF),
+      Color(0xFF8FE6CF),
+      Color(0xFFFFA9D0),
+    ],
+    auroraStrength: 0.75,
+    glass: Color(0x8CFFFFFF),
+    glassStrong: Color(0xCCFFFFFF),
+    rimLight: Color(0xF2FFFFFF),
+    rimShade: Color(0x40FFFFFF),
+    label: Color(0xFF0B0B12),
+    secondaryLabel: Color(0xA63C3C43),
+    tertiaryLabel: Color(0x663C3C43),
+    separator: Color(0x1F3C3C43),
+    accent: Color(0xFF007AFF),
+    success: Color(0xFF248A3D),
+    warning: Color(0xFFC93400),
+    danger: Color(0xFFD70015),
+    shadow: Color(0x2E1A2050),
+    barTint: Color(0xA6EEF0F7),
+    brand: [Color(0xFF6A4DFF), Color(0xFF2F7BFF), Color(0xFF0FAE98)],
+  );
+
+  @override
+  GlassPalette copyWith({Color? accent}) => GlassPalette(
+    brightness: brightness,
+    base: base,
+    aurora: aurora,
+    auroraStrength: auroraStrength,
+    glass: glass,
+    glassStrong: glassStrong,
+    rimLight: rimLight,
+    rimShade: rimShade,
+    label: label,
+    secondaryLabel: secondaryLabel,
+    tertiaryLabel: tertiaryLabel,
+    separator: separator,
+    accent: accent ?? this.accent,
+    success: success,
+    warning: warning,
+    danger: danger,
+    shadow: shadow,
+    barTint: barTint,
+    brand: brand,
+  );
+
+  @override
+  GlassPalette lerp(GlassPalette? other, double t) {
+    if (other == null) return this;
+    Color c(Color a, Color b) => Color.lerp(a, b, t)!;
+    List<Color> l(List<Color> a, List<Color> b) => [
+      for (var i = 0; i < a.length; i++) c(a[i], b[i]),
+    ];
+    return GlassPalette(
+      brightness: t < 0.5 ? brightness : other.brightness,
+      base: c(base, other.base),
+      aurora: l(aurora, other.aurora),
+      auroraStrength: lerpDouble(auroraStrength, other.auroraStrength, t)!,
+      glass: c(glass, other.glass),
+      glassStrong: c(glassStrong, other.glassStrong),
+      rimLight: c(rimLight, other.rimLight),
+      rimShade: c(rimShade, other.rimShade),
+      label: c(label, other.label),
+      secondaryLabel: c(secondaryLabel, other.secondaryLabel),
+      tertiaryLabel: c(tertiaryLabel, other.tertiaryLabel),
+      separator: c(separator, other.separator),
+      accent: c(accent, other.accent),
+      success: c(success, other.success),
+      warning: c(warning, other.warning),
+      danger: c(danger, other.danger),
+      shadow: c(shadow, other.shadow),
+      barTint: c(barTint, other.barTint),
+      brand: l(brand, other.brand),
+    );
+  }
+}
+
+extension PaletteContext on BuildContext {
+  GlassPalette get palette =>
+      Theme.of(this).extension<GlassPalette>() ?? GlassPalette.dark;
+}
+
+/// iOS-style type ramp (SF metrics approximated on the platform font).
+class AppText {
+  AppText._();
+
+  static const String family = 'Roboto';
+  static const List<FontFeature> tabular = [FontFeature.tabularFigures()];
+
+  static const largeTitle = TextStyle(
+    fontFamily: family,
+    fontSize: 34,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.8,
+    height: 1.12,
+  );
+  static const title1 = TextStyle(
+    fontFamily: family,
+    fontSize: 28,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.6,
+    height: 1.15,
+  );
+  static const title2 = TextStyle(
+    fontFamily: family,
+    fontSize: 22,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.4,
+    height: 1.2,
+  );
+  static const title3 = TextStyle(
+    fontFamily: family,
+    fontSize: 20,
+    fontWeight: FontWeight.w600,
+    letterSpacing: -0.3,
+    height: 1.2,
+  );
+  static const headline = TextStyle(
+    fontFamily: family,
+    fontSize: 17,
+    fontWeight: FontWeight.w600,
+    letterSpacing: -0.3,
+    height: 1.25,
+  );
+  static const body = TextStyle(
+    fontFamily: family,
+    fontSize: 17,
+    fontWeight: FontWeight.w400,
+    letterSpacing: -0.3,
+    height: 1.3,
+  );
+  static const callout = TextStyle(
+    fontFamily: family,
+    fontSize: 16,
+    fontWeight: FontWeight.w400,
+    letterSpacing: -0.2,
+    height: 1.3,
+  );
+  static const subhead = TextStyle(
+    fontFamily: family,
+    fontSize: 15,
+    fontWeight: FontWeight.w400,
+    letterSpacing: -0.15,
+    height: 1.35,
+  );
+  static const footnote = TextStyle(
+    fontFamily: family,
+    fontSize: 13,
+    fontWeight: FontWeight.w400,
+    letterSpacing: -0.05,
+    height: 1.35,
+  );
+  static const caption = TextStyle(
+    fontFamily: family,
+    fontSize: 12,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 0,
+    height: 1.3,
+  );
+}
+
 class AppTheme {
   AppTheme._();
 
-  static Color color(BuildContext context, Color dark) {
-    if (Theme.of(context).brightness == Brightness.dark) return dark;
-    return switch (dark) {
-      background => const Color(0xFFF5F8F6),
-      surface => Colors.white,
-      surfaceElevated => const Color(0xFFE9EFEB),
-      textPrimary => const Color(0xFF15271E),
-      textSecondary => const Color(0xFF495E52),
-      textMuted => const Color(0xFF5D7165),
-      textDisabled => const Color(0xFF87988E),
-      primary ||
-      primaryLight ||
-      primaryDark ||
-      success => const Color(0xFF19754F),
-      accent || neonBlue => const Color(0xFF176E81),
-      neonPink => const Color(0xFFA13760),
-      warning => const Color(0xFF8A610D),
-      error => const Color(0xFFB23333),
-      border || divider => const Color(0x1F15271E),
-      borderStrong => const Color(0x4015271E),
-      _ => dark,
-    };
-  }
+  static ThemeData get darkTheme => _build(GlassPalette.dark);
+  static ThemeData get lightTheme => _build(GlassPalette.light);
 
-  // ── Color Palette ──────────────────────────────────────────────────────
-  static const Color background = Color(0xFF101313);
-  static const Color surface = Color(0xFF191D1D);
-  static const Color surfaceElevated = Color(0xFF222828);
-  static const Color surfaceGlass = Color(0x1AFFFFFF);
-
-  static const Color primary = Color(0xFF80E0B1);
-  static const Color primaryLight = Color(0xFFA8ECCB);
-  static const Color primaryDark = Color(0xFF42AF80);
-  static const Color primaryGlow = Color(0x0080E0B1);
-
-  static const Color accent = Color(0xFF7CD4E4);
-  static const Color accentGlow = Color(0x007CD4E4);
-
-  // ── Ultra-Graphic Cyber & Neon Palette ─────────────────────────────────
-  static const Color neonCyan = Color(0xFF7CD4E4);
-  static const Color neonPurple = Color(0xFF80E0B1);
-  static const Color neonPink = Color(0xFFF296B4);
-  static const Color neonGreen = Color(0xFF80E0B1);
-  static const Color neonBlue = Color(0xFF82B5F5);
-
-  static const Color glassFill = Color(0x18FFFFFF);
-  static const Color glassBorderColor = Color(0x28FFFFFF);
-  static const Color glassHighlight = Color(0x45FFFFFF);
-
-  static const Color success = Color(0xFF80E0B1);
-  static const Color successGlow = Color(0x0080E0B1);
-  static const Color warning = Color(0xFFEBC477);
-  static const Color error = Color(0xFFF38989);
-  static const Color errorGlow = Color(0x00F38989);
-
-  static const Color textPrimary = Color(0xFFF2F6F4);
-  static const Color textSecondary = Color(0xFFBAC5C0);
-  static const Color textMuted = Color(0xFF8B9B94);
-  static const Color textDisabled = Color(0xFF59665F);
-
-  static const Color border = Color(0x1AFFFFFF);
-  static const Color borderStrong = Color(0x33FFFFFF);
-  static const Color divider = Color(0x0DFFFFFF);
-
-  // ── Gradients ──────────────────────────────────────────────────────────
-  static const LinearGradient primaryGradient = LinearGradient(
-    colors: [primary, primary],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-
-  static const LinearGradient cyberGradient = LinearGradient(
-    colors: [primary, primary],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-
-  static const LinearGradient neonPinkPurpleGradient = LinearGradient(
-    colors: [accent, accent],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-
-  static const LinearGradient glassSpecularGradient = LinearGradient(
-    colors: [Color(0x35FFFFFF), Color(0x05FFFFFF)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-
-  static const LinearGradient backgroundGradient = LinearGradient(
-    colors: [background, Color(0xFF101313)],
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-  );
-
-  static const LinearGradient cardGradient = LinearGradient(
-    colors: [Color(0xFF191D1D), Color(0xFF191D1D)],
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
-  );
-
-  // ── Dark Theme ─────────────────────────────────────────────────────────
-  static ThemeData get darkTheme {
-    return ThemeData(
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: background,
-      primaryColor: primary,
-      fontFamily: 'Roboto',
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: primary,
-        brightness: Brightness.dark,
-        primary: primary,
-        secondary: accent,
-        surface: surface,
-        error: error,
-        onPrimary: background,
-        onSecondary: Colors.white,
-        onSurface: textPrimary,
-        onError: Colors.white,
-      ),
-      textTheme: const TextTheme(
-        displayLarge: TextStyle(
-          fontSize: 32,
-          fontWeight: FontWeight.w700,
-          color: textPrimary,
-          letterSpacing: 0,
-        ),
-        displayMedium: TextStyle(
-          fontSize: 26,
-          fontWeight: FontWeight.w700,
-          color: textPrimary,
-          letterSpacing: 0,
-        ),
-        displaySmall: TextStyle(
-          fontSize: 22,
-          fontWeight: FontWeight.w600,
-          color: textPrimary,
-        ),
-        headlineLarge: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w600,
-          color: textPrimary,
-        ),
-        headlineMedium: TextStyle(
-          fontSize: 18,
-          fontWeight: FontWeight.w600,
-          color: textPrimary,
-        ),
-        headlineSmall: TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.w600,
-          color: textPrimary,
-        ),
-        bodyLarge: TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.w400,
-          color: textPrimary,
-        ),
-        bodyMedium: TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.w400,
-          color: textSecondary,
-        ),
-        bodySmall: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w400,
-          color: textMuted,
-        ),
-        labelLarge: TextStyle(
-          fontSize: 14,
-          fontWeight: FontWeight.w600,
-          color: textPrimary,
-          letterSpacing: 0,
-        ),
-        labelMedium: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w500,
-          color: textSecondary,
-          letterSpacing: 0,
-        ),
-        labelSmall: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w500,
-          color: textMuted,
-          letterSpacing: 0,
-        ),
-      ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        centerTitle: false,
-        titleTextStyle: TextStyle(
-          fontFamily: 'Roboto',
-          fontSize: 18,
-          fontWeight: FontWeight.w600,
-          color: textPrimary,
-          letterSpacing: 0,
-        ),
-        iconTheme: IconThemeData(color: textPrimary),
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: background,
-          minimumSize: const Size(double.infinity, 56),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          elevation: 0,
-          textStyle: const TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0,
-          ),
-        ),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          foregroundColor: primary,
-          side: const BorderSide(color: primary, width: 1.5),
-          minimumSize: const Size(double.infinity, 56),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-        ),
-      ),
-      cardTheme: CardThemeData(
-        color: surface,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: const BorderSide(color: border),
-        ),
-        margin: EdgeInsets.zero,
-      ),
-      dividerTheme: const DividerThemeData(
-        color: divider,
-        thickness: 1,
-        space: 1,
-      ),
-      snackBarTheme: SnackBarThemeData(
-        backgroundColor: surfaceElevated,
-        contentTextStyle: const TextStyle(color: textPrimary, fontSize: 14),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        behavior: SnackBarBehavior.floating,
-      ),
-      iconTheme: const IconThemeData(color: textSecondary),
-      segmentedButtonTheme: SegmentedButtonThemeData(
-        style: ButtonStyle(
-          shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          ),
-        ),
-      ),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: primary,
-        linearTrackColor: surfaceElevated,
-      ),
+  static ThemeData _build(GlassPalette c) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: c.accent,
+      brightness: c.brightness,
+    ).copyWith(
+      primary: c.accent,
+      onPrimary: Colors.white,
+      secondary: c.brand.last,
+      surface: c.base,
+      onSurface: c.label,
+      error: c.danger,
     );
-  }
-
-  // ── Light Theme ────────────────────────────────────────────────────────
-  static ThemeData get lightTheme {
+    const transitions = PageTransitionsTheme(
+      builders: {
+        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.fuchsia: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
+      },
+    );
     return ThemeData(
-      brightness: Brightness.light,
-      fontFamily: 'Roboto',
-      scaffoldBackgroundColor: const Color(0xFFF5F8F6),
-      primaryColor: const Color(0xFF19754F),
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xFF19754F),
-        brightness: Brightness.light,
-        primary: const Color(0xFF19754F),
-        secondary: const Color(0xFF176E81),
-        surface: Colors.white,
-        error: const Color(0xFFB23333),
-        onPrimary: Colors.white,
-        onSecondary: Colors.white,
-        onSurface: const Color(0xFF15271E),
-        onError: Colors.white,
+      useMaterial3: true,
+      brightness: c.brightness,
+      colorScheme: scheme,
+      fontFamily: AppText.family,
+      scaffoldBackgroundColor: c.base,
+      canvasColor: c.base,
+      extensions: [c],
+      splashFactory: NoSplash.splashFactory,
+      highlightColor: Colors.transparent,
+      hoverColor: Colors.transparent,
+      pageTransitionsTheme: transitions,
+      cupertinoOverrideTheme: CupertinoThemeData(
+        brightness: c.brightness,
+        primaryColor: c.accent,
       ),
-      textTheme: const TextTheme(
-        displayLarge: TextStyle(
-          fontSize: 32,
-          fontWeight: FontWeight.w700,
-          color: Color(0xFF1A1A2E),
+      textTheme: TextTheme(
+        displayLarge: AppText.largeTitle.copyWith(color: c.label),
+        headlineMedium: AppText.title1.copyWith(color: c.label),
+        titleLarge: AppText.title2.copyWith(color: c.label),
+        titleMedium: AppText.headline.copyWith(color: c.label),
+        bodyLarge: AppText.body.copyWith(color: c.label),
+        bodyMedium: AppText.subhead.copyWith(color: c.label),
+        bodySmall: AppText.footnote.copyWith(color: c.secondaryLabel),
+        labelLarge: AppText.headline.copyWith(color: c.label),
+      ),
+      iconTheme: IconThemeData(color: c.label, size: 22),
+      dividerTheme: DividerThemeData(color: c.separator, thickness: 0.5, space: 0.5),
+      progressIndicatorTheme: ProgressIndicatorThemeData(color: c.accent),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: c.accent,
+        selectionColor: c.accent.withValues(alpha: 0.3),
+        selectionHandleColor: c.accent,
+      ),
+      tooltipTheme: TooltipThemeData(
+        decoration: ShapeDecoration(
+          color: c.isDark ? const Color(0xF0303036) : const Color(0xF0FFFFFF),
+          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(10)),
         ),
-        displayMedium: TextStyle(
-          fontSize: 26,
-          fontWeight: FontWeight.w700,
-          color: Color(0xFF1A1A2E),
+        textStyle: AppText.footnote.copyWith(color: c.label),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: c.glass,
+        hintStyle: AppText.body.copyWith(color: c.tertiaryLabel),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide.none,
         ),
-        bodyLarge: TextStyle(fontSize: 16, color: Color(0xFF1A1A2E)),
-        bodyMedium: TextStyle(fontSize: 14, color: Color(0xFF666680)),
-        bodySmall: TextStyle(fontSize: 12, color: Color(0xFF999EB5)),
-      ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        centerTitle: false,
-        titleTextStyle: TextStyle(
-          fontFamily: 'Roboto',
-          fontSize: 18,
-          fontWeight: FontWeight.w600,
-          color: Color(0xFF1A1A2E),
-        ),
-        iconTheme: IconThemeData(color: Color(0xFF1A1A2E)),
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: background,
-          minimumSize: const Size(double.infinity, 56),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          elevation: 0,
-        ),
-      ),
-      cardTheme: CardThemeData(
-        color: Colors.white,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: const BorderSide(color: Color(0x1A000000)),
-        ),
-        margin: EdgeInsets.zero,
-      ),
-      snackBarTheme: SnackBarThemeData(
-        backgroundColor: const Color(0xFF1A1A2E),
-        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        behavior: SnackBarBehavior.floating,
-      ),
-      dividerTheme: const DividerThemeData(
-        color: Color(0x1F15271E),
-        thickness: 1,
-        space: 1,
-      ),
-      iconTheme: const IconThemeData(color: Color(0xFF495E52)),
-      segmentedButtonTheme: SegmentedButtonThemeData(
-        style: ButtonStyle(
-          shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: c.accent, width: 1.5),
         ),
       ),
     );

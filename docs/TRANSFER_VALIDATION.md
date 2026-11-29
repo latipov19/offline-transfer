@@ -1,48 +1,59 @@
 # Transfer Validation
 
-The Android app now uses protocol version 2. Install the updated app on both
-devices; protocol 1 peers are intentionally rejected.
+The app uses protocol version 3. Install the updated app on both devices;
+older peers are rejected with a clear "update both devices" message.
 
-## Transfer Behavior
+## Architecture
 
-- AES-256-GCM encrypted 28 KiB chunks, with a 32 KiB packet size guard.
-- At most 128 unacknowledged chunks (about 3.5 MiB of file data) in flight.
-- Receiver storage readiness is negotiated before sending file data.
-- Every 64 contiguous chunks, the receiver flushes data and saves a resume
-  checkpoint before acknowledging it.
-- The receiver hashes the saved file in a separate isolate. The sender only
-  reports completion after an authenticated verification response.
-- Existing destination files are preserved with numbered filename suffixes.
-- One stream subscription handles all files in a connection.
-- Control messages use HMAC-SHA256 with the QR session key.
-- Android foreground service and a partial wake lock protect active sessions.
-- Resume from History, then scan the receiver's new QR code. The original
-  source file and the receiver's partial file/checkpoint must still exist.
+File data and control messages travel on separate planes:
+
+- **Data plane (native, Kotlin `TransferEngine` + `SecureStream`).** Each file is
+  one Nearby `STREAM` payload made of 1 MiB records sealed with AES-256-GCM
+  (`javax.crypto`, hardware accelerated). IV = 8-byte random nonce + record index;
+  AAD binds the transfer id, record index and file size, so records cannot be
+  reordered, replayed into another file or truncated unnoticed. The stream key is
+  derived from the QR session key with HMAC-SHA256.
+- **Control plane (Dart `TransferService`).** Small `BYTES` payloads authenticated
+  with HMAC-SHA256: hello → batch → init → resume offset → complete (SHA-256) →
+  verified, plus pause / resume / cancel / error and 1 s progress acks.
+
+Why: the previous design encrypted 28 KiB chunks with pure-Dart AES-GCM on the UI
+isolate, measured at about 1.1 MB/s on a desktop CPU (slower on phones) and
+janking the UI. The native codec measures about 80 MB/s seal and 80 MB/s open
+on a desktop JVM (`SecureStreamTest`), and Android's Conscrypt uses ARMv8 AES
+instructions, so the radio link is the limit, not the CPU.
+
+## Guarantees
+
+- Files are streamed straight from the system document picker's content URI; no
+  copy is made before sending, so file size is limited only by storage.
+- The receiver writes into `Download/OfflineTransfer/.incoming/<id>.part`, hashing
+  as it writes. Every 16 MiB it fsyncs and records a durable checkpoint; on a
+  dropped link it checkpoints everything already authenticated.
+- Resending the same file (also from History) resumes at the checkpoint; the
+  sender re-hashes the prefix so the final SHA-256 covers the whole file.
+- A file is only reported as delivered after the receiver's SHA-256 matches the
+  sender's and the file was renamed into place. A mismatch discards the partial.
+- Free space is checked before any data moves.
+- Stalls (no progress for 45 s outside a pause) fail instead of hanging.
+- A foreground service holds a wake lock and a high-performance Wi-Fi lock and
+  shows live progress in the notification.
 
 ## Automated Coverage
 
-`flutter test --no-pub` runs the existing tests and transport regression tests.
-The transport suite exercises real files, encryption, hashing and checkpoints
-over an in-memory link. It covers a 5 MiB file spanning multiple ACK windows,
-consecutive and empty files, filename collisions, interrupted transfer resume,
-corrupt/missing/duplicate chunks, modified control messages, missing final
-verification, pause/resume, ACK timeout, and cancelling an idle receiver.
+- `android/`: `./gradlew :app:testDebugUnitTest` runs `SecureStreamTest`
+  (round trip, empty file, resume, tampered record, wrong key, truncated stream,
+  periodic checkpoints, foreign stream header, invalid offset, cancel unblocking
+  a writer on a full pipe, pause, throughput floor).
+- `flutter test` runs the protocol suite against an in-memory engine with real
+  files: multi-record delivery, batches with empty files and name collisions,
+  resume after a dropped link, digest mismatch, missing verification, stalls,
+  pause from the receiver, cancel, unverified sender, version mismatch, no space,
+  tampered control messages and filename sanitising.
 
-This does not measure Nearby radio throughput or emulate Android process death.
+## Manual Check (two Android phones)
 
-## Device Validation
-
-Use release builds for throughput measurements.
-
-1. Transfer a 1 GiB or larger file and compare its SHA-256 on both devices.
-2. Transfer several files together, including empty files and repeated names.
-3. Pause on either device, wait, then resume.
-4. Disconnect after several checkpoints. Reconnect via History and a fresh QR;
-   confirm progress starts from the receiver's durable checkpoint.
-5. Turn off the screen during transfer and check the ongoing notification.
-6. Try a third advertising receiver nearby; the sender must select only the
-   scanned QR session.
-
-Actual speed and background behavior still depend on device hardware, storage,
-Android/OEM battery policies and the Nearby link. No measured phone-to-phone
-speed increase or successful gigabyte transfer is claimed by the unit tests.
+1. Turn on Wi-Fi and Bluetooth on both phones (Wi-Fi enables the fast link).
+2. Receiver: Receive. Sender: Send → choose a multi-GB video → Continue → scan.
+3. Mid-transfer, toggle airplane mode on the receiver, then send again from
+   History: the transfer continues from the saved position and ends verified.

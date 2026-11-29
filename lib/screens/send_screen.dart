@@ -1,181 +1,242 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../core/constants/app_constants.dart';
+import '../core/utils/app_utils.dart';
 import '../models/pairing_info.dart';
 import '../models/transfer_item.dart';
 import '../services/nearby_service.dart';
 import '../services/storage_service.dart';
-import '../core/constants/app_constants.dart';
+import '../services/transfer_engine.dart';
 import '../theme/app_theme.dart';
-import '../widgets/common_widgets.dart';
+import '../widgets/file_visuals.dart';
+import '../widgets/glass.dart';
 import 'transfer_screen.dart';
 
-enum SendStep { selectFiles, scanQr, connecting, ready }
+enum _Step { select, scan, connecting }
 
 class SendScreen extends StatefulWidget {
-  final TransferItem? resumeTransfer;
   const SendScreen({super.key, this.resumeTransfer});
+
+  /// Resend an interrupted transfer; the receiver continues from its checkpoint.
+  final TransferItem? resumeTransfer;
 
   @override
   State<SendScreen> createState() => _SendScreenState();
 }
 
 class _SendScreenState extends State<SendScreen> {
-  SendStep _step = SendStep.selectFiles;
-  final List<PlatformFile> _selectedFiles = [];
-  PairingInfo? _pairingInfo;
-  bool _isConnecting = false;
-  String _statusText = 'Select files to send';
-  MobileScannerController? _scannerController;
-  bool _hasNavigated = false;
+  static const int _listLimit = 60;
+
+  _Step _step = _Step.select;
+  final List<PickedFile> _files = [];
+  bool _picking = false;
+  PairingInfo? _pairing;
+  bool _connecting = false;
+  bool _navigated = false;
+  String _status = 'Point the camera at the code on the receiving device';
+  MobileScannerController? _scanner;
   StreamSubscription<String>? _connectionSub;
   Timer? _connectionTimer;
+
+  int get _totalBytes => _files.fold<int>(0, (sum, file) => sum + file.size);
 
   @override
   void initState() {
     super.initState();
-    final transfer = widget.resumeTransfer;
-    if (transfer != null) {
-      _selectedFiles.add(
-        PlatformFile(
-          name: transfer.fileName,
-          size: transfer.fileSize,
-          path: transfer.sourcePath,
+    final resume = widget.resumeTransfer;
+    if (resume != null && resume.sourcePath != null) {
+      _files.add(
+        PickedFile(
+          uri: resume.sourcePath!,
+          name: resume.fileName,
+          size: resume.fileSize,
+          mimeType: resume.mimeType,
         ),
       );
-      _step = SendStep.scanQr;
-      _statusText = 'Scan receiver\'s QR code';
-      _scannerController = MobileScannerController(
-        detectionSpeed: DetectionSpeed.normal,
-        facing: CameraFacing.back,
-      );
+      _step = _Step.scan;
+      _scanner = _createScanner();
+      unawaited(_verifyResumeSource(resume));
     }
   }
 
   @override
   void dispose() {
-    _scannerController?.dispose();
+    _scanner?.dispose();
     _connectionSub?.cancel();
     _connectionTimer?.cancel();
-    if (!_hasNavigated) NearbyService.instance.stopAll();
+    if (!_navigated) NearbyService.instance.stopAll();
     super.dispose();
   }
 
-  Future<void> _pickFiles() async {
-    final result = await FilePicker.platform.pickFiles(
-      allowMultiple: true,
-      type: FileType.any,
-    );
-    if (!mounted || result == null || result.files.isEmpty) return;
+  MobileScannerController _createScanner() => MobileScannerController(
+    detectionSpeed: DetectionSpeed.normal,
+    facing: CameraFacing.back,
+    formats: const [BarcodeFormat.qrCode],
+  );
 
-    setState(() {
-      _selectedFiles.clear();
-      _selectedFiles.addAll(result.files);
-      _step = SendStep.scanQr;
-      _statusText = 'Scan receiver\'s QR code';
-    });
-
-    // Initialize scanner
-    _scannerController = MobileScannerController(
-      detectionSpeed: DetectionSpeed.normal,
-      facing: CameraFacing.back,
-    );
-  }
-
-  void _onQrScanned(BarcodeCapture capture) async {
-    if (_isConnecting || _hasNavigated || !mounted) return;
-    final barcode = capture.barcodes.firstOrNull;
-    final rawValue = barcode?.rawValue;
-    if (rawValue == null) return;
-    if (!rawValue.startsWith(AppConstants.qrPrefix)) return;
-
-    try {
-      final pairingInfo = PairingInfo.fromQrString(rawValue);
-
-      if (!pairingInfo.isValid) {
-        _showError('QR code expired. Please refresh on receiver.');
-        return;
-      }
-
-      _isConnecting = true;
-      await _scannerController?.stop();
-      if (!mounted) return;
-
-      setState(() {
-        _pairingInfo = pairingInfo;
-        _step = SendStep.connecting;
-        _isConnecting = true;
-        _statusText = 'Connecting to ${pairingInfo.deviceName}...';
-      });
-
-      await _connectToReceiver(pairingInfo);
-    } catch (e) {
-      await _resetScanner('Invalid QR code: $e');
+  Future<void> _verifyResumeSource(TransferItem item) async {
+    final stat = await NativeFiles.stat(item.sourcePath!);
+    if (!mounted) return;
+    if (!stat.exists || (stat.size >= 0 && stat.size != item.fileSize)) {
+      showGlassToast(
+        context,
+        stat.exists
+            ? 'The file changed since it was sent, so it will start over'
+            : 'The original file is no longer available',
+        icon: CupertinoIcons.exclamationmark_triangle_fill,
+        color: context.palette.warning,
+      );
+      if (!stat.exists) Navigator.of(context).maybePop();
     }
   }
 
-  Future<void> _connectToReceiver(PairingInfo pairingInfo) async {
+  // ── File selection ─────────────────────────────────────────────────────
+
+  Future<void> _pick([FileKind? kind]) async {
+    if (_picking) return;
+    _picking = true;
+    try {
+      final picked = await NativeFiles.pick(
+        mimeTypes: kind == null ? const [] : mimeTypesFor(kind),
+      );
+      if (!mounted || picked.isEmpty) return;
+      final readable = picked.where((file) => file.size >= 0).toList();
+      if (readable.length < picked.length) {
+        showGlassToast(
+          context,
+          '${picked.length - readable.length} file(s) could not be read and were skipped',
+          icon: CupertinoIcons.exclamationmark_triangle_fill,
+          color: context.palette.warning,
+        );
+      }
+      setState(() {
+        final known = _files.map((file) => file.uri).toSet();
+        _files.addAll(readable.where((file) => known.add(file.uri)));
+      });
+    } on MissingPluginException {
+      if (mounted) showGlassToast(context, 'File picking is available on Android only');
+    } on PlatformException catch (e) {
+      if (mounted) showGlassToast(context, e.message ?? 'Could not open the file picker');
+    } finally {
+      _picking = false;
+    }
+  }
+
+  void _remove(PickedFile file) {
+    setState(() => _files.remove(file));
+    unawaited(NativeFiles.release(file.uri));
+  }
+
+  void _goToScan() {
+    if (_files.isEmpty) return;
+    setState(() {
+      _step = _Step.scan;
+      _status = 'Point the camera at the code on the receiving device';
+      _scanner ??= _createScanner();
+    });
+  }
+
+  void _back() {
+    if (_step == _Step.connecting) {
+      unawaited(_resetScanner('Connection cancelled'));
+      return;
+    }
+    if (_step == _Step.scan && widget.resumeTransfer == null) {
+      _scanner?.dispose();
+      setState(() {
+        _scanner = null;
+        _step = _Step.select;
+      });
+      return;
+    }
+    Navigator.of(context).maybePop();
+  }
+
+  // ── Pairing ────────────────────────────────────────────────────────────
+
+  Future<void> _onDetect(BarcodeCapture capture) async {
+    if (_connecting || _navigated || !mounted) return;
+    final raw = capture.barcodes.firstOrNull?.rawValue;
+    if (raw == null || !raw.startsWith(AppConstants.qrPrefix)) return;
+
+    final PairingInfo pairing;
+    try {
+      pairing = PairingInfo.fromQrString(raw);
+    } catch (_) {
+      setState(() => _status = 'That is not an Offline Transfer code');
+      return;
+    }
+    if (!pairing.isSameProtocol) {
+      setState(() => _status = 'Update the app on both devices to pair');
+      return;
+    }
+    if (!pairing.isValid) {
+      setState(() => _status = 'This code expired. Refresh it on the receiver.');
+      return;
+    }
+
+    _connecting = true;
+    HapticFeedback.mediumImpact();
+    try {
+      await _scanner?.stop();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _pairing = pairing;
+      _step = _Step.connecting;
+      _status = 'Looking for ${pairing.deviceName}…';
+    });
+    await _connect(pairing);
+  }
+
+  Future<void> _connect(PairingInfo pairing) async {
     try {
       final deviceName = await StorageService.instance.getDeviceName();
       if (!mounted) return;
       NearbyService.instance.setSession(
-        sessionId: pairingInfo.sessionId,
-        sessionKey: pairingInfo.keyBytes,
+        sessionId: pairing.sessionId,
+        sessionKey: pairing.keyBytes,
       );
       await _connectionSub?.cancel();
-      _connectionSub = NearbyService.instance.connectionStream.listen((
-        endpointId,
-      ) {
-        if (!mounted || !_isConnecting || _hasNavigated) return;
+      _connectionSub = NearbyService.instance.connectionStream.listen((_) {
+        if (!mounted || !_connecting || _navigated) return;
         _connectionTimer?.cancel();
         NearbyService.instance.stopDiscovery();
-        setState(() {
-          _isConnecting = false;
-          _step = SendStep.ready;
-          _statusText = 'Connected! Starting transfer...';
-        });
         _navigateToTransfer();
       });
-      bool connectionAttempted = false;
+      var attempted = false;
       await NearbyService.instance.startDiscovery(
         deviceName: deviceName,
         onEndpointFound: (endpointId, endpointName) async {
-          if (endpointName !=
-                  '${AppConstants.qrPrefix}${pairingInfo.sessionId}' ||
-              connectionAttempted ||
-              !mounted ||
-              !_isConnecting) {
-            return;
-          }
-          connectionAttempted = true;
-          setState(() => _statusText = 'Found device! Connecting...');
+          final expected = '${AppConstants.qrPrefix}${pairing.sessionId}';
+          if (endpointName != expected || attempted || !mounted || !_connecting) return;
+          attempted = true;
+          setState(() => _status = 'Found ${pairing.deviceName}. Connecting securely…');
           try {
             await NearbyService.instance.requestConnection(
               deviceName: deviceName,
               endpointId: endpointId,
             );
           } catch (e) {
-            connectionAttempted = false;
-            if (mounted) {
-              setState(() => _statusText = 'Connection attempt failed: $e');
-            }
+            attempted = false;
+            if (mounted) setState(() => _status = 'Retrying connection…');
           }
         },
-        onEndpointLost: (_) {
-          connectionAttempted = false;
-        },
+        onEndpointLost: (_) => attempted = false,
       );
       _connectionTimer?.cancel();
-      _connectionTimer = Timer(const Duration(seconds: 30), () {
-        if (mounted && _isConnecting) {
-          _resetScanner('Receiver not found. Try again.');
+      _connectionTimer = Timer(const Duration(seconds: 40), () {
+        if (mounted && _connecting) {
+          _resetScanner('Could not reach the receiver. Keep both phones close and try again.');
         }
       });
     } catch (e) {
-      await _resetScanner('Connection failed: $e');
+      await _resetScanner('Could not start discovery. Check Bluetooth and Wi-Fi.');
     }
   }
 
@@ -183,252 +244,376 @@ class _SendScreenState extends State<SendScreen> {
     _connectionTimer?.cancel();
     await _connectionSub?.cancel();
     await NearbyService.instance.stopAll();
-    if (!mounted || _hasNavigated) return;
+    if (!mounted || _navigated) return;
     setState(() {
-      _isConnecting = false;
-      _step = SendStep.scanQr;
-      _statusText = message;
+      _connecting = false;
+      _step = _Step.scan;
+      _status = message;
+      _scanner ??= _createScanner();
     });
-    await _scannerController?.start();
-  }
-
-  void _navigateToTransfer() {
-    if (!mounted || _hasNavigated) return;
-    _hasNavigated = true;
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => TransferScreen(
-          isReceiver: false,
-          sessionKey: NearbyService.instance.sessionKey!,
-          peerName: _pairingInfo?.deviceName ?? 'Device',
-          peerDeviceId: _pairingInfo?.deviceId,
-          selectedFiles: _selectedFiles,
-        ),
-      ),
-    );
-  }
-
-  void _showError(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: AppTheme.error),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppTheme.color(context, AppTheme.background),
-    appBar: AppBar(
-      title: const Text('Send files'),
-      leading: IconButton(
-        tooltip: 'Back',
-        icon: const Icon(Icons.arrow_back_rounded),
-        onPressed: () => Navigator.pop(context),
-      ),
-    ),
-    body: SafeArea(child: PageContent(child: _buildBody())),
-  );
-
-  Widget _buildBody() {
-    switch (_step) {
-      case SendStep.selectFiles:
-        return _buildSelectFiles();
-      case SendStep.scanQr:
-        return _buildScanQr();
-      case SendStep.connecting:
-      case SendStep.ready:
-        return _buildConnecting();
+    try {
+      await _scanner?.start();
+    } catch (_) {
+      // Already running.
     }
   }
 
-  Widget _buildSelectFiles() => ListView(
-    padding: const EdgeInsets.all(24),
-    children: [
-      CyberBadge(
-        label: '01 / SELECT FILES',
-        icon: Icons.folder_outlined,
-        glowColor: AppTheme.color(context, AppTheme.primary),
-      ),
-      const SizedBox(height: 28),
-      Text(
-        'What are you\nsharing today?',
-        style: TextStyle(
-          color: AppTheme.color(context, AppTheme.textPrimary),
-          fontSize: 30,
-          fontWeight: FontWeight.w700,
-          height: 1.2,
+  void _navigateToTransfer() {
+    if (!mounted || _navigated) return;
+    _navigated = true;
+    _connecting = false;
+    Navigator.of(context).pushReplacement(
+      CupertinoPageRoute<void>(
+        builder: (_) => TransferScreen(
+          isReceiver: false,
+          sessionKey: NearbyService.instance.sessionKey!,
+          peerName: _pairing?.deviceName ?? 'Receiver',
+          peerDeviceId: _pairing?.deviceId,
+          files: List.unmodifiable(_files),
         ),
       ),
-      const SizedBox(height: 36),
-      Icon(
-        Icons.folder_open_rounded,
-        color: AppTheme.color(context, AppTheme.primary),
-        size: 88,
-      ),
-      const SizedBox(height: 32),
-      GlowButton(
-        label: 'Choose files',
-        icon: Icons.add_rounded,
-        onTap: _pickFiles,
-      ),
-      const SizedBox(height: 28),
-      const Divider(),
-      const SizedBox(height: 20),
-      Wrap(
-        spacing: 16,
-        runSpacing: 16,
-        children: [
-          const CyberBadge(label: 'Photos', icon: Icons.image_outlined),
-          CyberBadge(
-            label: 'Videos',
-            icon: Icons.movie_outlined,
-            glowColor: AppTheme.color(context, AppTheme.neonPink),
-          ),
-          CyberBadge(
-            label: 'Apps',
-            icon: Icons.android_rounded,
-            glowColor: AppTheme.color(context, AppTheme.primary),
-          ),
-          CyberBadge(
-            label: 'Documents',
-            icon: Icons.description_outlined,
-            glowColor: AppTheme.color(context, AppTheme.warning),
-          ),
-        ],
-      ),
-    ],
+    );
+  }
+
+  // ── UI ─────────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    final page = switch (_step) {
+      _Step.select => _buildSelect(),
+      _Step.scan => _buildScan(),
+      _Step.connecting => _buildConnecting(),
+    };
+    return PopScope(
+      canPop: _step == _Step.select || widget.resumeTransfer != null && _step == _Step.scan,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _back();
+      },
+      child: page,
+    );
+  }
+
+  Widget _backButton() => GlassIconButton(
+    icon: CupertinoIcons.chevron_back,
+    tooltip: 'Back',
+    onPressed: _back,
   );
 
-  Widget _buildScanQr() => ListView(
-    padding: const EdgeInsets.all(24),
-    children: [
-      if (_selectedFiles.isNotEmpty) _buildFilePreview(),
-      const SizedBox(height: 24),
-      Text(
-        'Scan receiver',
-        style: TextStyle(
-          color: AppTheme.color(context, AppTheme.textPrimary),
-          fontSize: 26,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      const SizedBox(height: 20),
-      AspectRatio(
-        aspectRatio: 1,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              MobileScanner(
-                controller: _scannerController,
-                onDetect: _onQrScanned,
+  Widget _buildSelect() {
+    final c = context.palette;
+    return GlassPage(
+      title: 'Send',
+      subtitle: _files.isEmpty
+          ? 'Any type, any size. Files are streamed directly, never copied first.'
+          : '${_files.length} ${_files.length == 1 ? 'file' : 'files'} · ${formatBytes(_totalBytes)}',
+      leading: _backButton(),
+      bottom: _files.isEmpty
+          ? GlassButton(
+              label: 'Choose files',
+              icon: CupertinoIcons.plus,
+              loading: _picking,
+              onPressed: () => _pick(),
+            )
+          : Row(
+              children: [
+                Expanded(
+                  child: GlassButton(
+                    label: 'Add',
+                    icon: CupertinoIcons.plus,
+                    kind: GlassButtonKind.secondary,
+                    onPressed: () => _pick(),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 2,
+                  child: GlassButton(
+                    label: 'Continue',
+                    icon: CupertinoIcons.qrcode_viewfinder,
+                    onPressed: _goToScan,
+                  ),
+                ),
+              ],
+            ),
+      children: [
+        if (_files.isEmpty) ...[
+          Glass(
+            onTap: () => _pick(),
+            semanticLabel: 'Choose files',
+            radius: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 34),
+            child: Column(
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(shape: BoxShape.circle, gradient: c.brandGradient),
+                  child: const SizedBox.square(
+                    dimension: 76,
+                    child: Icon(CupertinoIcons.doc_on_doc_fill, color: Colors.white, size: 34),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  'What are you sharing?',
+                  textAlign: TextAlign.center,
+                  style: AppText.title3.copyWith(color: c.label),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Videos, photos, apps, archives: there is no size limit.',
+                  textAlign: TextAlign.center,
+                  style: AppText.footnote.copyWith(color: c.secondaryLabel),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 22),
+          Padding(
+            padding: const EdgeInsets.only(left: 18, bottom: 10),
+            child: Text(
+              'Quick pick',
+              style: AppText.footnote.copyWith(
+                color: c.secondaryLabel,
+                fontWeight: FontWeight.w600,
               ),
-              IgnorePointer(
-                child: LayoutBuilder(
-                  builder: (context, constraints) => Center(
-                    child: HoloTargetHUD(
-                      size: constraints.maxWidth * 0.75,
-                      child: const SizedBox.expand(),
+            ),
+          ),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final kind in const [
+                FileKind.image,
+                FileKind.video,
+                FileKind.audio,
+                FileKind.document,
+              ])
+                _KindChip(kind: kind, onTap: () => _pick(kind)),
+            ],
+          ),
+        ] else
+          GlassSection(
+            dividerIndent: 66,
+            children: [
+              for (final file in _files.take(_listLimit))
+                GlassRow(
+                  leading: FileGlyph(fileName: file.name, size: 36),
+                  title: file.name,
+                  subtitle: formatBytes(file.size),
+                  trailing: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _remove(file),
+                    child: Tooltip(
+                      message: 'Remove ${file.name}',
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          CupertinoIcons.xmark_circle_fill,
+                          size: 22,
+                          color: c.tertiaryLabel,
+                        ),
+                      ),
                     ),
                   ),
+                ),
+              if (_files.length > _listLimit)
+                GlassRow(title: 'and ${_files.length - _listLimit} more'),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _buildScan() {
+    final c = context.palette;
+    return GlassPage(
+      title: 'Scan code',
+      leading: _backButton(),
+      children: [
+        Glass(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              FileGlyph(fileName: _files.length == 1 ? _files.first.name : 'files', size: 38),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _files.length == 1 ? _files.first.name : '${_files.length} files',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.headline.copyWith(color: c.label),
+                    ),
+                    Text(
+                      formatBytes(_totalBytes),
+                      style: AppText.footnote.copyWith(color: c.secondaryLabel),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
         ),
-      ),
-      const SizedBox(height: 20),
-      Text(
-        _statusText,
-        style: TextStyle(
-          color: AppTheme.color(context, AppTheme.textSecondary),
-          fontSize: 14,
-        ),
-      ),
-    ],
-  );
-
-  Widget _buildFilePreview() {
-    final totalSize = _selectedFiles.fold<int>(0, (s, f) => s + f.size);
-    return GlassContainer(
-      child: Row(
-        children: [
-          Icon(
-            Icons.insert_drive_file_outlined,
-            color: AppTheme.color(context, AppTheme.accent),
-            size: 28,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _selectedFiles.length == 1
-                      ? _selectedFiles[0].name
-                      : '${_selectedFiles.length} files selected',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppTheme.color(context, AppTheme.textPrimary),
-                    fontWeight: FontWeight.w600,
-                  ),
+        const SizedBox(height: 18),
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: AspectRatio(
+              aspectRatio: 1,
+              child: ClipRSuperellipse(
+                borderRadius: BorderRadius.circular(36),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const ColoredBox(color: Colors.black),
+                    if (_scanner != null)
+                      MobileScanner(controller: _scanner, onDetect: _onDetect),
+                    const IgnorePointer(child: CustomPaint(painter: _ScanFrame())),
+                  ],
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  formatBytes(totalSize),
-                  style: TextStyle(
-                    color: AppTheme.color(context, AppTheme.textSecondary),
-                    fontSize: 12,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
-          IconButton(
-            tooltip: 'Change selected files',
-            icon: const Icon(Icons.edit_outlined),
-            onPressed: () => setState(() {
-              _selectedFiles.clear();
-              _step = SendStep.selectFiles;
-            }),
+        ),
+        const SizedBox(height: 18),
+        Glass(
+          child: Row(
+            children: [
+              Icon(CupertinoIcons.qrcode, color: c.accent, size: 22),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(_status, style: AppText.subhead.copyWith(color: c.label)),
+              ),
+            ],
           ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildConnecting() {
+    final c = context.palette;
+    return GlassPage(
+      title: 'Connecting',
+      largeTitle: false,
+      leading: _backButton(),
+      bottom: GlassButton(
+        label: 'Cancel',
+        kind: GlassButtonKind.secondary,
+        onPressed: _back,
+      ),
+      children: [
+        const SizedBox(height: 24),
+        Center(
+          child: PulseHalo(
+            size: 230,
+            color: c.accent,
+            child: DecoratedBox(
+              decoration: BoxDecoration(shape: BoxShape.circle, gradient: c.brandGradient),
+              child: const SizedBox.square(
+                dimension: 92,
+                child: Icon(CupertinoIcons.antenna_radiowaves_left_right, color: Colors.white, size: 40),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 26),
+        Text(
+          _pairing?.deviceName ?? 'Receiver',
+          textAlign: TextAlign.center,
+          style: AppText.title2.copyWith(color: c.label),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          _status,
+          textAlign: TextAlign.center,
+          style: AppText.subhead.copyWith(color: c.secondaryLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class _KindChip extends StatelessWidget {
+  const _KindChip({required this.kind, required this.onTap});
+
+  final FileKind kind;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final style = fileStyle(kind);
+    final label = switch (kind) {
+      FileKind.image => 'Photos',
+      FileKind.video => 'Videos',
+      FileKind.audio => 'Music',
+      _ => 'Documents',
+    };
+    return Glass(
+      onTap: onTap,
+      semanticLabel: label,
+      strong: true,
+      radius: 20,
+      padding: const EdgeInsets.fromLTRB(8, 8, 14, 8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconTile(icon: style.icon, color: style.colors.last, size: 28),
+          const SizedBox(width: 8),
+          Text(label, style: AppText.subhead.copyWith(color: c.label, fontWeight: FontWeight.w500)),
         ],
       ),
     );
   }
+}
 
-  Widget _buildConnecting() => ListView(
-    padding: const EdgeInsets.all(24),
-    children: [
-      const SizedBox(height: 48),
-      Icon(
-        Icons.wifi_tethering_rounded,
-        size: 80,
-        color: AppTheme.color(context, AppTheme.accent),
-      ),
-      const SizedBox(height: 32),
-      Text(
-        _isConnecting ? 'Connecting...' : 'Connected',
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: AppTheme.color(context, AppTheme.textPrimary),
-          fontSize: 28,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      const SizedBox(height: 16),
-      Text(
-        _statusText,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: AppTheme.color(context, AppTheme.textSecondary),
-          fontSize: 14,
-        ),
-      ),
-      const SizedBox(height: 32),
-      if (_isConnecting) const LinearProgressIndicator(minHeight: 4),
-    ],
-  );
+/// Corner brackets over the camera preview.
+class _ScanFrame extends CustomPainter {
+  const _ScanFrame();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final inset = size.shortestSide * 0.16;
+    final rect = Rect.fromLTRB(inset, inset, size.width - inset, size.height - inset);
+    final arm = rect.width * 0.18;
+    final paint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 4
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    const r = 18.0;
+    final path = Path()
+      ..moveTo(rect.left, rect.top + arm)
+      ..lineTo(rect.left, rect.top + r)
+      ..arcToPoint(Offset(rect.left + r, rect.top), radius: const Radius.circular(r))
+      ..lineTo(rect.left + arm, rect.top)
+      ..moveTo(rect.right - arm, rect.top)
+      ..lineTo(rect.right - r, rect.top)
+      ..arcToPoint(Offset(rect.right, rect.top + r), radius: const Radius.circular(r))
+      ..lineTo(rect.right, rect.top + arm)
+      ..moveTo(rect.right, rect.bottom - arm)
+      ..lineTo(rect.right, rect.bottom - r)
+      ..arcToPoint(Offset(rect.right - r, rect.bottom), radius: const Radius.circular(r))
+      ..lineTo(rect.right - arm, rect.bottom)
+      ..moveTo(rect.left + arm, rect.bottom)
+      ..lineTo(rect.left + r, rect.bottom)
+      ..arcToPoint(Offset(rect.left, rect.bottom - r), radius: const Radius.circular(r))
+      ..lineTo(rect.left, rect.bottom - arm);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.35)
+        ..strokeWidth = 8
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4),
+    );
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_ScanFrame oldDelegate) => false;
 }

@@ -55,15 +55,17 @@ class PairingInfo {
   /// Get the raw key bytes from the base64 encoded session key.
   Uint8List get keyBytes => base64Url.decode(sessionKey);
 
-  /// Check if this QR code is still valid (within 5 minutes).
+  /// Fresh, same protocol, and carrying a full-length key.
   bool get isValid {
     final now = DateTime.now().millisecondsSinceEpoch;
     final age = now - timestamp;
     return age >= -30000 &&
-        age < 5 * 60 * 1000 &&
+        age < AppConstants.qrLifetime.inMilliseconds &&
         protocolVersion == AppConstants.protocolVersion &&
-        keyBytes.length == 32;
+        keyBytes.length == AppConstants.keyLength;
   }
+
+  bool get isSameProtocol => protocolVersion == AppConstants.protocolVersion;
 
   // ── Serialization ────────────────────────────────────────────────────
 
@@ -94,7 +96,7 @@ class PairingInfo {
   /// Parse from QR string.
   factory PairingInfo.fromQrString(String qrString) {
     if (!qrString.startsWith(AppConstants.qrPrefix)) {
-      throw FormatException('Not a valid Offline Transfer QR code');
+      throw const FormatException('Not a valid Offline Transfer QR code');
     }
     final encoded = qrString.substring(AppConstants.qrPrefix.length);
     final json = utf8.decode(base64Url.decode(encoded));

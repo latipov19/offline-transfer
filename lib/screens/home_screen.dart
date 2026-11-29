@@ -1,14 +1,18 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:permission_handler/permission_handler.dart' show openAppSettings;
 
-import 'package:permission_handler/permission_handler.dart'
-    show openAppSettings;
-
-import '../theme/app_theme.dart';
-import '../widgets/common_widgets.dart';
+import '../core/constants/app_constants.dart';
 import '../core/permissions/permission_service.dart';
+import '../core/utils/app_utils.dart';
+import '../models/transfer_item.dart';
+import '../theme/app_theme.dart';
+import '../widgets/file_visuals.dart';
+import '../widgets/glass.dart';
+import 'history_screen.dart';
 import 'receive_screen.dart';
 import 'send_screen.dart';
-import 'history_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -19,314 +23,270 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  Future<void> _requestPermissionsAndNavigate(bool isSender) async {
-    final result = await PermissionService.instance.requestNearbyPermissions(
-      needsCamera: isSender,
-    );
+  bool _busy = false;
 
-    if (!mounted) return;
-
-    if (result == PermissionResult.permanentlyDenied) {
-      _showPermissionDialog();
-      return;
-    }
-    if (result == PermissionResult.denied) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Permissions are required for file transfer'),
-          backgroundColor: AppTheme.error,
-        ),
+  Future<void> _start(bool isSender) async {
+    if (_busy) return;
+    _busy = true;
+    try {
+      final result = await PermissionService.instance.requestNearbyPermissions(
+        needsCamera: isSender,
+        needsStorage: !isSender,
       );
-      return;
-    }
-
-    if (isSender) {
-      Navigator.push(context, _slideRoute(const SendScreen()));
-    } else {
-      Navigator.push(context, _slideRoute(const ReceiveScreen()));
+      if (!mounted) return;
+      switch (result) {
+        case PermissionResult.permanentlyDenied:
+          await _explainPermissions();
+          return;
+        case PermissionResult.denied:
+          showGlassToast(
+            context,
+            'Nearby, Bluetooth and Wi-Fi access are needed to find the other device',
+            icon: CupertinoIcons.exclamationmark_triangle_fill,
+            color: context.palette.warning,
+          );
+          return;
+        case PermissionResult.locationServiceOff:
+          showGlassToast(
+            context,
+            'Turn on Location so this phone can discover nearby devices',
+            icon: CupertinoIcons.location_slash_fill,
+            color: context.palette.warning,
+          );
+          return;
+        case PermissionResult.granted:
+          await Navigator.of(context).push(
+            CupertinoPageRoute<void>(
+              builder: (_) => isSender ? const SendScreen() : const ReceiveScreen(),
+            ),
+          );
+      }
+    } finally {
+      _busy = false;
     }
   }
 
-  PageRoute _slideRoute(Widget page) {
-    return PageRouteBuilder(
-      pageBuilder: (context, animation, secondaryAnimation) => page,
-      transitionsBuilder: (context, animation, secondaryAnimation, child) {
-        return SlideTransition(
-          position:
-              Tween<Offset>(
-                begin: const Offset(1.0, 0.0),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-              ),
-          child: child,
-        );
-      },
-      transitionDuration: const Duration(milliseconds: 300),
-    );
-  }
-
-  void _showPermissionDialog() {
-    showDialog(
+  Future<void> _explainPermissions() async {
+    final open = await showGlassDialog<bool>(
       context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: AppTheme.surfaceElevated,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Permissions Required',
-          style: TextStyle(color: AppTheme.textPrimary),
-        ),
-        content: const Text(
-          'Bluetooth, Wi-Fi, Location, Camera, and Storage permissions are required.\n\nPlease enable them in Settings.',
-          style: TextStyle(color: AppTheme.textSecondary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text(
-              'Cancel',
-              style: TextStyle(color: AppTheme.textSecondary),
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              openAppSettings();
-            },
-            child: const Text(
-              'Open Settings',
-              style: TextStyle(color: AppTheme.primary),
-            ),
-          ),
-        ],
-      ),
+      title: 'Permissions needed',
+      message:
+          'Offline Transfer uses Bluetooth, Wi-Fi and the camera to pair devices. '
+          'Enable them in Settings.',
+      actions: const [
+        GlassDialogAction(label: 'Not now', value: false),
+        GlassDialogAction(label: 'Open Settings', value: true, isDefault: true),
+      ],
     );
+    if (open == true) await openAppSettings();
   }
+
+  void _open(Widget page) =>
+      Navigator.of(context).push(CupertinoPageRoute<void>(builder: (_) => page));
 
   @override
   Widget build(BuildContext context) {
+    final c = context.palette;
     return Scaffold(
-      backgroundColor: AppTheme.color(context, AppTheme.background),
-      body: SafeArea(
-        child: PageContent(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.swap_horiz_rounded,
-                    color: AppTheme.color(context, AppTheme.primary),
-                    size: 32,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'OFFLINE TRANSFER',
-                      style: TextStyle(
-                        color: AppTheme.color(context, AppTheme.textSecondary),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+      backgroundColor: c.base,
+      body: AuroraBackground(
+        child: SafeArea(
+          bottom: false,
+          child: PageContent(
+            child: ListView(
+              physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                10,
+                20,
+                MediaQuery.paddingOf(context).bottom + 28,
+              ),
+              children: [
+                Row(
+                  children: [
+                    const AppLogo(size: 44),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            AppConstants.appName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.headline.copyWith(color: c.label),
+                          ),
+                          Text(
+                            'Ready · no internet needed',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.footnote.copyWith(color: c.secondaryLabel),
+                          ),
+                        ],
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Settings',
-                    icon: const Icon(Icons.settings_outlined),
-                    onPressed: () => Navigator.push(
-                      context,
-                      _slideRoute(const SettingsScreen()),
+                    const SizedBox(width: 8),
+                    GlassIconButton(
+                      icon: CupertinoIcons.gear_alt_fill,
+                      tooltip: 'Settings',
+                      onPressed: () => _open(const SettingsScreen()),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 36),
-              Text(
-                'Offline\nTransfer',
-                style: TextStyle(
-                  color: AppTheme.color(context, AppTheme.textPrimary),
-                  fontSize: 42,
-                  fontWeight: FontWeight.w700,
-                  height: 1.12,
+                  ],
                 ),
-              ),
-              const SizedBox(height: 36),
-              _TransferAction(
-                label: 'Send files',
-                subtitle: 'Choose files to share',
-                icon: Icons.north_east_rounded,
-                primary: true,
-                onTap: () => _requestPermissionsAndNavigate(true),
-              ),
-              const SizedBox(height: 12),
-              _TransferAction(
-                label: 'Receive files',
-                subtitle: 'Ready for an incoming transfer',
-                icon: Icons.south_west_rounded,
-                onTap: () => _requestPermissionsAndNavigate(false),
-              ),
-              const SizedBox(height: 32),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.history_rounded,
-                  color: AppTheme.color(context, AppTheme.accent),
+                const SizedBox(height: 34),
+                Text(
+                  'Share anything.\nAt full speed.',
+                  style: AppText.largeTitle.copyWith(color: c.label, fontSize: 38),
                 ),
-                title: Text(
-                  'Transfer history',
-                  style: TextStyle(
-                    color: AppTheme.color(context, AppTheme.textPrimary),
-                  ),
+                const SizedBox(height: 10),
+                Text(
+                  'Device to device over Wi-Fi Direct. Encrypted, verified, any size.',
+                  style: AppText.subhead.copyWith(color: c.secondaryLabel),
                 ),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () =>
-                    Navigator.push(context, _slideRoute(const HistoryScreen())),
-              ),
-              const Divider(),
-              const SizedBox(height: 24),
-              Row(
-                children: [
-                  Icon(
-                    Icons.lock_outline_rounded,
-                    color: AppTheme.color(context, AppTheme.textMuted),
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'AES-256-GCM',
-                      style: TextStyle(
-                        color: AppTheme.color(context, AppTheme.textMuted),
-                        fontSize: 12,
-                      ),
+                const SizedBox(height: 28),
+                _ActionCard(
+                  title: 'Send',
+                  subtitle: 'Pick files, then scan the receiver’s code',
+                  icon: CupertinoIcons.arrow_up,
+                  primary: true,
+                  onTap: () => _start(true),
+                ),
+                const SizedBox(height: 14),
+                _ActionCard(
+                  title: 'Receive',
+                  subtitle: 'Show a code to the sending device',
+                  icon: CupertinoIcons.arrow_down,
+                  onTap: () => _start(false),
+                ),
+                const SizedBox(height: 30),
+                _RecentTransfers(onOpenHistory: () => _open(const HistoryScreen())),
+                const SizedBox(height: 26),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    StatusPill(
+                      label: 'AES-256-GCM',
+                      icon: CupertinoIcons.lock_fill,
+                      color: c.success,
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'About Offline Transfer',
-                    icon: const Icon(Icons.info_outline_rounded, size: 20),
-                    onPressed: _showAbout,
-                  ),
-                ],
-              ),
-            ],
+                    StatusPill(
+                      label: 'SHA-256 verified',
+                      icon: CupertinoIcons.checkmark_seal_fill,
+                      color: c.accent,
+                    ),
+                    StatusPill(
+                      label: 'Resumes after drops',
+                      icon: CupertinoIcons.arrow_clockwise,
+                      color: c.secondaryLabel,
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+}
 
-  void _showAbout() {
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: AppTheme.color(context, AppTheme.surfaceElevated),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          'Offline Transfer',
-          style: TextStyle(
-            color: AppTheme.color(context, AppTheme.textPrimary),
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        content: Text(
-          'Version 1.0.0\n\nPeer-to-peer file transfer.\nNo internet. No cloud. No server.\n\nAES-256-GCM encrypted.\nOpen source.',
-          style: TextStyle(
-            color: AppTheme.color(context, AppTheme.textSecondary),
-            height: 1.6,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(
-              'Close',
-              style: TextStyle(
-                color: AppTheme.color(context, AppTheme.primary),
-              ),
+class _ActionCard extends StatelessWidget {
+  const _ActionCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.onTap,
+    this.primary = false,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool primary;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final foreground = primary ? Colors.white : c.label;
+    final secondary = primary ? Colors.white.withValues(alpha: 0.82) : c.secondaryLabel;
+    return Glass(
+      onTap: onTap,
+      semanticLabel: title,
+      radius: 30,
+      padding: const EdgeInsets.fromLTRB(20, 20, 18, 20),
+      gradient: primary ? c.brandGradient : null,
+      strong: !primary,
+      elevation: primary ? 22 : 0,
+      child: Row(
+        children: [
+          DecoratedBox(
+            decoration: ShapeDecoration(
+              color: primary ? Colors.white.withValues(alpha: 0.22) : c.accent.withValues(alpha: 0.16),
+              shape: const CircleBorder(),
+            ),
+            child: SizedBox.square(
+              dimension: 52,
+              child: Icon(icon, size: 26, color: primary ? Colors.white : c.accent),
             ),
           ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: AppText.title2.copyWith(color: foreground)),
+                const SizedBox(height: 3),
+                Text(subtitle, style: AppText.footnote.copyWith(color: secondary)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(CupertinoIcons.chevron_forward, size: 18, color: secondary),
         ],
       ),
     );
   }
 }
 
-class _TransferAction extends StatelessWidget {
-  final String label;
-  final String subtitle;
-  final IconData icon;
-  final bool primary;
-  final VoidCallback onTap;
-  const _TransferAction({
-    required this.label,
-    required this.subtitle,
-    required this.icon,
-    this.primary = false,
-    required this.onTap,
-  });
+class _RecentTransfers extends StatelessWidget {
+  const _RecentTransfers({required this.onOpenHistory});
+
+  final VoidCallback onOpenHistory;
 
   @override
   Widget build(BuildContext context) {
-    final foreground = primary
-        ? AppTheme.color(context, AppTheme.background)
-        : AppTheme.color(context, AppTheme.textPrimary);
-    return Material(
-      color: primary
-          ? AppTheme.color(context, AppTheme.primary)
-          : AppTheme.color(context, AppTheme.surface),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
-        side: BorderSide(
-          color: primary
-              ? AppTheme.color(context, AppTheme.primary)
-              : AppTheme.color(context, AppTheme.borderStrong),
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(22),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        color: foreground,
-                        fontSize: 21,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      subtitle,
-                      style: TextStyle(
-                        color: primary
-                            ? foreground.withValues(alpha: 0.85)
-                            : AppTheme.color(context, AppTheme.textSecondary),
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
+    final c = context.palette;
+    return ValueListenableBuilder<Box<TransferItem>>(
+      valueListenable: Hive.box<TransferItem>(AppConstants.transferBox).listenable(),
+      builder: (context, box, _) {
+        final recent = box.values.toList()
+          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        return GlassSection(
+          header: 'Recent',
+          dividerIndent: recent.isEmpty ? 16 : 66,
+          children: [
+            for (final item in recent.take(3))
+              GlassRow(
+                leading: FileGlyph(fileName: item.fileName, size: 36),
+                title: item.fileName,
+                subtitle:
+                    '${item.isSender ? 'Sent' : 'Received'} · ${formatBytes(item.fileSize)}'
+                    ' · ${item.statusLabel}',
+                onTap: onOpenHistory,
               ),
-              const SizedBox(width: 12),
-              Icon(
-                icon,
-                color: primary
-                    ? AppTheme.color(context, AppTheme.background)
-                    : AppTheme.color(context, AppTheme.accent),
-                size: 32,
-              ),
-            ],
-          ),
-        ),
-      ),
+            GlassRow(
+              leading: IconTile(icon: CupertinoIcons.clock_fill, color: c.brand[0]),
+              title: 'Transfer history',
+              subtitle: recent.isEmpty ? 'Nothing sent or received yet' : null,
+              chevron: true,
+              onTap: onOpenHistory,
+            ),
+          ],
+        );
+      },
     );
   }
 }

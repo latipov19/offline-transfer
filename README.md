@@ -10,12 +10,13 @@ Offline Transfer lets you send and receive files between devices over Wi-Fi Dire
 
 - 🔗 **Peer-to-Peer Connection** — Wi-Fi Direct via Nearby Connections API
 - 📷 **QR Code Pairing** — Fast and easy device discovery
-- 🔐 **AES-256-GCM Encryption** — Every file is encrypted in transit
-- ✅ **SHA-256 Integrity Check** — Verify files are transferred without corruption
+- ⚡ **Native data plane** — files stream as 1 MiB records with hardware-accelerated AES-256-GCM
+- 📦 **Any size** — files stream straight from the system picker; nothing is copied first
+- ✅ **SHA-256 Integrity Check** — a file only counts as delivered once both hashes match
+- ⏸️ **Resume Support** — fsynced checkpoints every 16 MiB; resend to continue
 - 📂 **All File Types** — Images, videos, documents, archives, and more
 - 📜 **Transfer History** — Persistent history stored locally with Hive
-- 🌙 **Dark / Light Theme** — Manual and system-aware theming
-- ⏸️ **Resume Support** — Continue interrupted transfers
+- 🪟 **Liquid-glass UI** — iOS-style glass, large titles, live dark / light / system theme
 
 ---
 
@@ -27,9 +28,8 @@ Offline Transfer lets you send and receive files between devices over Wi-Fi Dire
 | `nearby_connections` | Wi-Fi Direct / Bluetooth P2P |
 | `qr_flutter` + `mobile_scanner` | QR code generation & scanning |
 | `hive` + `hive_flutter` | Local database for history & settings |
-| `encrypt` (AES-256-GCM) | File encryption |
-| `crypto` (SHA-256) | File integrity verification |
-| `file_picker` | File selection |
+| Kotlin `TransferEngine` | Nearby STREAM payloads, AES-256-GCM, SHA-256, checkpoints, document picker |
+| `crypto` (HMAC-SHA256) | Authenticated control messages |
 | `permission_handler` | Runtime permissions management |
 
 ---
@@ -73,13 +73,15 @@ flutter run
 ## 📁 Project Structure
 
 ```
+android/app/src/main/kotlin/.../
+├── TransferEngine.kt  # Native data plane (Nearby streams, picker, storage)
+└── SecureStream.kt    # Record format: AES-256-GCM + SHA-256 + checkpoints
 lib/
 ├── core/
 │   ├── constants/     # App-wide constants
-│   ├── errors/        # Custom exceptions
 │   ├── permissions/   # Permission handling
-│   └── utils/         # Utility functions
-├── models/            # Data models (Hive adapters)
+│   └── utils/         # Formatting helpers
+├── models/            # Data models (Hive adapters, protocol messages)
 ├── repositories/      # Data access layer
 ├── screens/           # UI screens
 │   ├── home_screen.dart
@@ -90,21 +92,37 @@ lib/
 │   └── settings_screen.dart
 ├── services/          # Business logic
 │   ├── nearby_service.dart
-│   ├── transfer_service.dart
+│   ├── transfer_engine.dart    # Dart side of the native engine
+│   ├── transfer_service.dart   # Protocol v3 orchestration
 │   ├── encryption_service.dart
 │   └── storage_service.dart
-├── theme/             # App theming
-├── widgets/           # Reusable widgets
+├── theme/             # Glass palette, typography, theme controller
+├── widgets/           # Glass components, transfer panels
 └── main.dart
+tool/
+└── generate_icon_sources.dart  # Rebuilds icons from icon/*.webp
+```
+
+### App icon
+
+The artwork lives in `icon/`. To regenerate every launcher size:
+
+```bash
+dart run tool/generate_icon_sources.dart
+dart run flutter_launcher_icons
 ```
 
 ---
 
 ## 🔐 Security
 
-- All files are encrypted using **AES-256-GCM** before transfer
-- **SHA-256** checksum validation on every received file
-- No internet connection required — your data never leaves your local network
+- A fresh 256-bit session key is shared only through the receiver's QR code
+- File data: **AES-256-GCM** per 1 MiB record, bound to the transfer, record index and size
+- Control messages: **HMAC-SHA256**
+- **SHA-256** of every file is compared before it is reported as delivered
+- No internet connection required — your data never leaves the two devices
+
+See [docs/TRANSFER_VALIDATION.md](docs/TRANSFER_VALIDATION.md) for the protocol details.
 
 ---
 

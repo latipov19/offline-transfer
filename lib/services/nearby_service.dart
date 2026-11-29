@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:nearby_connections/nearby_connections.dart';
 
 import '../core/constants/app_constants.dart';
+import 'transfer_engine.dart';
 
 /// Connection states for the state machine.
 enum ConnectionState {
@@ -21,19 +22,22 @@ enum ConnectionState {
   failed,
 }
 
-/// Manages all Nearby Connections (Wi-Fi Direct / Bluetooth) operations.
-/// Never put networking logic in UI. UI observes streams from here.
+/// Advertising, discovery and connection lifecycle (via nearby_connections);
+/// connections are accepted by the native [TransferEngine], which also carries
+/// every payload. UI observes the streams exposed here.
 class NearbyService {
   NearbyService._();
   static final NearbyService instance = NearbyService._();
 
   final Nearby _nearby = Nearby();
+  TransferEngine get _engine => NativeTransferEngine.instance;
 
   // ── State ──────────────────────────────────────────────────────────────
   ConnectionState _state = ConnectionState.idle;
   ConnectionState get state => _state;
 
   String? _connectedEndpointId;
+  String? _acceptedEndpointId;
   String? _connectedDeviceName;
   String? _sessionId;
   Uint8List? _sessionKey;
@@ -42,31 +46,46 @@ class NearbyService {
   String? get connectedDeviceName => _connectedDeviceName;
 
   // ── Streams ────────────────────────────────────────────────────────────
+  static const int _maxBuffered = 256;
   final _stateController = StreamController<ConnectionState>.broadcast();
   final List<Uint8List> _payloadBuffer = [];
   late final StreamController<Uint8List> _payloadController =
-      StreamController<Uint8List>.broadcast(
-        onListen: () {
-          while (_payloadBuffer.isNotEmpty) {
-            final data = _payloadBuffer.removeAt(0);
-            _payloadController.add(data);
-          }
-        },
-      );
+      StreamController<Uint8List>.broadcast(onListen: _flushBuffer);
   final _connectionController = StreamController<String>.broadcast();
   final _disconnectionController = StreamController<String>.broadcast();
+  StreamSubscription<EngineEvent>? _engineSubscription;
 
   Stream<ConnectionState> get stateStream => _stateController.stream;
   Stream<Uint8List> get payloadStream => _payloadController.stream;
   Stream<String> get connectionStream => _connectionController.stream;
   Stream<String> get disconnectionStream => _disconnectionController.stream;
 
-  // ── Advertising (Receiver side) ────────────────────────────────────────
+  void _flushBuffer() {
+    while (_payloadBuffer.isNotEmpty && !_payloadController.isClosed) {
+      _payloadController.add(_payloadBuffer.removeAt(0));
+    }
+  }
+
+  void _listenToEngine() {
+    _engineSubscription ??= _engine.events.listen((event) {
+      if (event.type != EngineEventType.bytes || event.data == null) return;
+      final expected = _acceptedEndpointId ?? _connectedEndpointId;
+      if (expected != null && event.endpointId != expected) return;
+      final data = event.data!;
+      if (_payloadController.hasListener) {
+        _payloadController.add(data);
+      } else if (_payloadBuffer.length < _maxBuffered) {
+        _payloadBuffer.add(data);
+      }
+    });
+  }
+
+  // ── Advertising (receiver) ─────────────────────────────────────────────
 
   Future<void> startAdvertising({
     required String deviceName,
     required String sessionId,
-    required Function(String endpointId, String endpointName)
+    required void Function(String endpointId, String endpointName)
     onConnectionRequest,
   }) async {
     _updateState(ConnectionState.advertising);
@@ -77,9 +96,7 @@ class NearbyService {
         '${AppConstants.qrPrefix}$sessionId',
         Strategy.P2P_POINT_TO_POINT,
         onConnectionInitiated: (endpointId, connectionInfo) {
-          _log(
-            '[NEARBY] Connection request from: ${connectionInfo.endpointName}',
-          );
+          _log('[NEARBY] Connection request from: ${connectionInfo.endpointName}');
           _connectedDeviceName = connectionInfo.endpointName;
           _updateState(ConnectionState.pairing);
           onConnectionRequest(endpointId, connectionInfo.endpointName);
@@ -89,22 +106,16 @@ class NearbyService {
             _log('[NEARBY] Connection established: $endpointId');
             _connectedEndpointId = endpointId;
             _updateState(ConnectionState.connected);
-            // CRITICAL: Stop advertising immediately so Wi-Fi Direct channel is not disrupted
+            // Free the radio for the transfer.
             stopAdvertising();
-            _connectionController.add(endpointId);
+            _addIfOpen(_connectionController, endpointId);
           } else {
             _log('[NEARBY] Connection failed/rejected: $status');
+            _acceptedEndpointId = null;
             _updateState(ConnectionState.failed);
           }
         },
-        onDisconnected: (endpointId) {
-          _log('[NEARBY] Disconnected from: $endpointId');
-          if (_connectedEndpointId == endpointId) {
-            _connectedEndpointId = null;
-            _updateState(ConnectionState.disconnected);
-            _disconnectionController.add(endpointId);
-          }
-        },
+        onDisconnected: _onDisconnected,
         serviceId: AppConstants.serviceId,
       );
     } catch (e) {
@@ -123,12 +134,12 @@ class NearbyService {
     }
   }
 
-  // ── Discovery (Sender side) ────────────────────────────────────────────
+  // ── Discovery (sender) ─────────────────────────────────────────────────
 
   Future<void> startDiscovery({
     required String deviceName,
-    required Function(String endpointId, String endpointName) onEndpointFound,
-    required Function(String endpointId) onEndpointLost,
+    required void Function(String endpointId, String endpointName) onEndpointFound,
+    required void Function(String endpointId) onEndpointLost,
   }) async {
     _updateState(ConnectionState.discovering);
     _log('[NEARBY] Starting discovery...');
@@ -174,13 +185,10 @@ class NearbyService {
         deviceName,
         endpointId,
         onConnectionInitiated: (endpointId, connectionInfo) {
-          _log(
-            '[NEARBY] Connection initiated with: ${connectionInfo.endpointName}',
-          );
+          _log('[NEARBY] Connection initiated with: ${connectionInfo.endpointName}');
           _connectedDeviceName = connectionInfo.endpointName;
           _updateState(ConnectionState.pairing);
-          // Sender auto-accepts after receiving connection initiation.
-          // The receiver side accepts via onConnectionRequest callback.
+          // The sender trusts the endpoint it found via the QR session id.
           acceptConnection(endpointId: endpointId);
         },
         onConnectionResult: (endpointId, status) {
@@ -188,22 +196,15 @@ class NearbyService {
             _log('[NEARBY] Connected to: $endpointId');
             _connectedEndpointId = endpointId;
             _updateState(ConnectionState.connected);
-            // CRITICAL: Stop discovery immediately upon connection
             stopDiscovery();
-            _connectionController.add(endpointId);
+            _addIfOpen(_connectionController, endpointId);
           } else {
             _log('[NEARBY] Connection result failed: $status');
+            _acceptedEndpointId = null;
             _updateState(ConnectionState.failed);
           }
         },
-        onDisconnected: (endpointId) {
-          _log('[NEARBY] Disconnected: $endpointId');
-          if (_connectedEndpointId == endpointId) {
-            _connectedEndpointId = null;
-            _updateState(ConnectionState.disconnected);
-            _disconnectionController.add(endpointId);
-          }
-        },
+        onDisconnected: _onDisconnected,
       );
     } catch (e) {
       _log('[NEARBY] requestConnection error: $e');
@@ -212,27 +213,21 @@ class NearbyService {
     }
   }
 
+  void _onDisconnected(String endpointId) {
+    _log('[NEARBY] Disconnected from: $endpointId');
+    if (_connectedEndpointId == endpointId || _acceptedEndpointId == endpointId) {
+      _connectedEndpointId = null;
+      _acceptedEndpointId = null;
+      _updateState(ConnectionState.disconnected);
+      _addIfOpen(_disconnectionController, endpointId);
+    }
+  }
+
   Future<void> acceptConnection({required String endpointId}) async {
+    _acceptedEndpointId = endpointId;
+    _listenToEngine();
     try {
-      await _nearby.acceptConnection(
-        endpointId,
-        onPayLoadRecieved: (endpointId, payload) {
-          if (payload.type == PayloadType.BYTES && payload.bytes != null) {
-            final data = Uint8List.fromList(payload.bytes!);
-            if (_payloadController.hasListener) {
-              _payloadController.add(data);
-            } else {
-              _log(
-                '[NEARBY] Buffering payload (${data.length} bytes) - no listener attached',
-              );
-              _payloadBuffer.add(data);
-            }
-          }
-        },
-        onPayloadTransferUpdate: (endpointId, payloadTransferUpdate) {
-          // For stream-based large payloads (not used in our chunked approach)
-        },
-      );
+      await _engine.accept(endpointId);
     } catch (e) {
       _log('[NEARBY] acceptConnection error: $e');
     }
@@ -246,19 +241,16 @@ class NearbyService {
 
   // ── Payload sending ────────────────────────────────────────────────────
 
+  /// Sends one control message; data streams go through [TransferEngine].
   Future<void> sendPayload(Uint8List data) async {
-    if (_connectedEndpointId == null) {
+    final endpointId = _connectedEndpointId;
+    if (endpointId == null) {
       throw StateError('Not connected to any endpoint');
     }
-    try {
-      if (data.length > 32 * 1024) {
-        throw StateError('Nearby payload exceeds 32 KB');
-      }
-      await _nearby.sendBytesPayload(_connectedEndpointId!, data);
-    } catch (e) {
-      _log('[NEARBY] sendPayload error: $e');
-      rethrow;
+    if (data.length > AppConstants.maxControlPayload) {
+      throw StateError('Control message exceeds the Nearby payload limit');
     }
+    await _engine.sendBytes(endpointId, data);
   }
 
   // ── Disconnect ─────────────────────────────────────────────────────────
@@ -269,19 +261,22 @@ class NearbyService {
       try {
         await _nearby.disconnectFromEndpoint(endpointId);
       } catch (_) {}
-      _connectedEndpointId = null;
     }
+    _connectedEndpointId = null;
+    _acceptedEndpointId = null;
     _payloadBuffer.clear();
     _updateState(ConnectionState.idle);
   }
 
   Future<void> stopAll() async {
+    await _engine.reset();
     try {
       await _nearby.stopAdvertising();
       await _nearby.stopDiscovery();
       await _nearby.stopAllEndpoints();
     } catch (_) {}
     _connectedEndpointId = null;
+    _acceptedEndpointId = null;
     _payloadBuffer.clear();
     _updateState(ConnectionState.idle);
   }
@@ -294,9 +289,7 @@ class NearbyService {
     _payloadBuffer.clear();
   }
 
-  void clearPayloadBuffer() {
-    _payloadBuffer.clear();
-  }
+  void clearPayloadBuffer() => _payloadBuffer.clear();
 
   String? get sessionId => _sessionId;
   Uint8List? get sessionKey => _sessionKey;
@@ -305,14 +298,18 @@ class NearbyService {
 
   void _updateState(ConnectionState newState) {
     _state = newState;
-    _stateController.add(newState);
+    _addIfOpen(_stateController, newState);
   }
 
-  void _log(String message) {
-    developer.log(message, name: 'NearbyService');
+  void _addIfOpen<T>(StreamController<T> controller, T value) {
+    if (!controller.isClosed) controller.add(value);
   }
+
+  void _log(String message) => developer.log(message, name: 'NearbyService');
 
   void dispose() {
+    _engineSubscription?.cancel();
+    _engineSubscription = null;
     _stateController.close();
     _payloadController.close();
     _connectionController.close();

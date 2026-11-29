@@ -5,61 +5,42 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/constants/app_constants.dart';
-import 'models/transfer_item.dart';
 import 'models/device_info_model.dart';
+import 'models/transfer_item.dart';
 import 'repositories/transfer_repository.dart';
 import 'screens/home_screen.dart';
 import 'services/nearby_service.dart';
 import 'services/storage_service.dart';
 import 'theme/app_theme.dart';
+import 'theme/theme_controller.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Lock orientation to portrait (Mobile only)
   if (!kIsWeb) {
     await SystemChrome.setPreferredOrientations([
       DeviceOrientation.portraitUp,
       DeviceOrientation.portraitDown,
     ]);
   }
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
-  // System UI overlay
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-      systemNavigationBarColor: Color(0xFF0A0A0F),
-      systemNavigationBarIconBrightness: Brightness.light,
-    ),
-  );
-
-  // Initialize Hive
   if (kIsWeb) {
     await Hive.initFlutter();
   } else {
     final appDir = await getApplicationDocumentsDirectory();
     await Hive.initFlutter(appDir.path);
   }
+  if (!Hive.isAdapterRegistered(0)) Hive.registerAdapter(TransferStatusAdapter());
+  if (!Hive.isAdapterRegistered(1)) Hive.registerAdapter(TransferItemAdapter());
+  if (!Hive.isAdapterRegistered(2)) Hive.registerAdapter(DeviceInfoModelAdapter());
 
-  // Register Hive adapters
-  if (!Hive.isAdapterRegistered(1)) {
-    Hive.registerAdapter(TransferItemAdapter());
-  }
-  if (!Hive.isAdapterRegistered(0)) {
-    Hive.registerAdapter(TransferStatusAdapter());
-  }
-  if (!Hive.isAdapterRegistered(2)) {
-    Hive.registerAdapter(DeviceInfoModelAdapter());
-  }
-
-  // Open boxes
   await Hive.openBox<TransferItem>(AppConstants.transferBox);
   await Hive.openBox<String>(AppConstants.settingsBox);
 
-  // Initialize services
   await StorageService.instance.init();
   await TransferRepository.instance.init();
+  ThemeController.instance.load();
 
   runApp(const OfflineTransferApp());
 }
@@ -72,34 +53,37 @@ class OfflineTransferApp extends StatefulWidget {
 }
 
 class _OfflineTransferAppState extends State<OfflineTransferApp> {
-  ThemeMode _resolveThemeMode() {
-    final saved = StorageService.instance.getSetting(AppConstants.keyThemeMode);
-    switch (saved) {
-      case 'light':
-        return ThemeMode.light;
-      case 'system':
-        return ThemeMode.system;
-      default:
-        return ThemeMode.dark;
-    }
-  }
-
   @override
   void dispose() {
-    // Clean up NearbyService streams when the app is fully closed
     NearbyService.instance.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Offline Transfer',
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+    valueListenable: ThemeController.instance,
+    builder: (context, mode, _) => MaterialApp(
+      title: AppConstants.appName,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
-      themeMode: _resolveThemeMode(),
+      themeMode: mode,
+      builder: (context, child) {
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+            statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+            systemNavigationBarColor: Colors.transparent,
+            systemNavigationBarDividerColor: Colors.transparent,
+            systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+            systemNavigationBarContrastEnforced: false,
+          ),
+          child: child!,
+        );
+      },
       home: const HomeScreen(),
-    );
-  }
+    ),
+  );
 }
