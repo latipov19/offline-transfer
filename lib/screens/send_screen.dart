@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../core/constants/app_constants.dart';
-import '../core/utils/app_utils.dart';
+import '../l10n/l10n.dart';
 import '../models/pairing_info.dart';
 import '../models/transfer_item.dart';
 import '../services/nearby_service.dart';
@@ -38,7 +38,9 @@ class _SendScreenState extends State<SendScreen> {
   PairingInfo? _pairing;
   bool _connecting = false;
   bool _navigated = false;
-  String _status = 'Point the camera at the code on the receiving device';
+
+  /// Status line; resolved against the current language at build time.
+  String Function(AppLocalizations l) _status = (l) => l.scanHint;
   MobileScannerController? _scanner;
   StreamSubscription<String>? _connectionSub;
   Timer? _connectionTimer;
@@ -79,19 +81,25 @@ class _SendScreenState extends State<SendScreen> {
     formats: const [BarcodeFormat.qrCode],
   );
 
+  void _setStatus(String Function(AppLocalizations l) status) {
+    if (mounted) setState(() => _status = status);
+  }
+
+  void _warn(String message) => showGlassToast(
+    context,
+    message,
+    icon: CupertinoIcons.exclamationmark_triangle_fill,
+    color: context.palette.warning,
+  );
+
   Future<void> _verifyResumeSource(TransferItem item) async {
     final stat = await NativeFiles.stat(item.sourcePath!);
     if (!mounted) return;
-    if (!stat.exists || (stat.size >= 0 && stat.size != item.fileSize)) {
-      showGlassToast(
-        context,
-        stat.exists
-            ? 'The file changed since it was sent, so it will start over'
-            : 'The original file is no longer available',
-        icon: CupertinoIcons.exclamationmark_triangle_fill,
-        color: context.palette.warning,
-      );
-      if (!stat.exists) Navigator.of(context).maybePop();
+    if (!stat.exists) {
+      _warn(context.l10n.failSourceMissing);
+      Navigator.of(context).maybePop();
+    } else if (stat.size >= 0 && stat.size != item.fileSize) {
+      _warn(context.l10n.resumeChanged);
     }
   }
 
@@ -107,21 +115,16 @@ class _SendScreenState extends State<SendScreen> {
       if (!mounted || picked.isEmpty) return;
       final readable = picked.where((file) => file.size >= 0).toList();
       if (readable.length < picked.length) {
-        showGlassToast(
-          context,
-          '${picked.length - readable.length} file(s) could not be read and were skipped',
-          icon: CupertinoIcons.exclamationmark_triangle_fill,
-          color: context.palette.warning,
-        );
+        _warn(context.l10n.skippedFiles(picked.length - readable.length));
       }
       setState(() {
         final known = _files.map((file) => file.uri).toSet();
         _files.addAll(readable.where((file) => known.add(file.uri)));
       });
     } on MissingPluginException {
-      if (mounted) showGlassToast(context, 'File picking is available on Android only');
-    } on PlatformException catch (e) {
-      if (mounted) showGlassToast(context, e.message ?? 'Could not open the file picker');
+      if (mounted) showGlassToast(context, context.l10n.pickerAndroidOnly);
+    } on PlatformException {
+      if (mounted) showGlassToast(context, context.l10n.pickerFailed);
     } finally {
       _picking = false;
     }
@@ -136,14 +139,14 @@ class _SendScreenState extends State<SendScreen> {
     if (_files.isEmpty) return;
     setState(() {
       _step = _Step.scan;
-      _status = 'Point the camera at the code on the receiving device';
+      _status = (l) => l.scanHint;
       _scanner ??= _createScanner();
     });
   }
 
   void _back() {
     if (_step == _Step.connecting) {
-      unawaited(_resetScanner('Connection cancelled'));
+      unawaited(_resetScanner((l) => l.connectionCancelled));
       return;
     }
     if (_step == _Step.scan && widget.resumeTransfer == null) {
@@ -168,15 +171,15 @@ class _SendScreenState extends State<SendScreen> {
     try {
       pairing = PairingInfo.fromQrString(raw);
     } catch (_) {
-      setState(() => _status = 'That is not an Offline Transfer code');
+      _setStatus((l) => l.notOurCode);
       return;
     }
     if (!pairing.isSameProtocol) {
-      setState(() => _status = 'Update the app on both devices to pair');
+      _setStatus((l) => l.updateBoth);
       return;
     }
     if (!pairing.isValid) {
-      setState(() => _status = 'This code expired. Refresh it on the receiver.');
+      _setStatus((l) => l.codeExpired);
       return;
     }
 
@@ -189,7 +192,7 @@ class _SendScreenState extends State<SendScreen> {
     setState(() {
       _pairing = pairing;
       _step = _Step.connecting;
-      _status = 'Looking for ${pairing.deviceName}…';
+      _status = (l) => l.lookingFor(pairing.deviceName);
     });
     await _connect(pairing);
   }
@@ -216,7 +219,7 @@ class _SendScreenState extends State<SendScreen> {
           final expected = '${AppConstants.qrPrefix}${pairing.sessionId}';
           if (endpointName != expected || attempted || !mounted || !_connecting) return;
           attempted = true;
-          setState(() => _status = 'Found ${pairing.deviceName}. Connecting securely…');
+          _setStatus((l) => l.foundConnecting(pairing.deviceName));
           try {
             await NearbyService.instance.requestConnection(
               deviceName: deviceName,
@@ -224,23 +227,21 @@ class _SendScreenState extends State<SendScreen> {
             );
           } catch (e) {
             attempted = false;
-            if (mounted) setState(() => _status = 'Retrying connection…');
+            _setStatus((l) => l.retrying);
           }
         },
         onEndpointLost: (_) => attempted = false,
       );
       _connectionTimer?.cancel();
       _connectionTimer = Timer(const Duration(seconds: 40), () {
-        if (mounted && _connecting) {
-          _resetScanner('Could not reach the receiver. Keep both phones close and try again.');
-        }
+        if (mounted && _connecting) _resetScanner((l) => l.unreachable);
       });
     } catch (e) {
-      await _resetScanner('Could not start discovery. Check Bluetooth and Wi-Fi.');
+      await _resetScanner((l) => l.discoveryFailed);
     }
   }
 
-  Future<void> _resetScanner(String message) async {
+  Future<void> _resetScanner(String Function(AppLocalizations l) message) async {
     _connectionTimer?.cancel();
     await _connectionSub?.cancel();
     await NearbyService.instance.stopAll();
@@ -264,10 +265,10 @@ class _SendScreenState extends State<SendScreen> {
     _connecting = false;
     Navigator.of(context).pushReplacement(
       CupertinoPageRoute<void>(
-        builder: (_) => TransferScreen(
+        builder: (context) => TransferScreen(
           isReceiver: false,
           sessionKey: NearbyService.instance.sessionKey!,
-          peerName: _pairing?.deviceName ?? 'Receiver',
+          peerName: _pairing?.deviceName ?? context.l10n.receiverName,
           peerDeviceId: _pairing?.deviceId,
           files: List.unmodifiable(_files),
         ),
@@ -295,21 +296,22 @@ class _SendScreenState extends State<SendScreen> {
 
   Widget _backButton() => GlassIconButton(
     icon: CupertinoIcons.chevron_back,
-    tooltip: 'Back',
+    tooltip: context.l10n.back,
     onPressed: _back,
   );
 
   Widget _buildSelect() {
     final c = context.palette;
+    final l = context.l10n;
     return GlassPage(
-      title: 'Send',
+      title: l.send,
       subtitle: _files.isEmpty
-          ? 'Any type, any size. Files are streamed directly, never copied first.'
-          : '${_files.length} ${_files.length == 1 ? 'file' : 'files'} · ${formatBytes(_totalBytes)}',
+          ? l.sendEmptySubtitle
+          : '${l.fileCount(_files.length)} · ${l.bytes(_totalBytes)}',
       leading: _backButton(),
       bottom: _files.isEmpty
           ? GlassButton(
-              label: 'Choose files',
+              label: l.chooseFiles,
               icon: CupertinoIcons.plus,
               loading: _picking,
               onPressed: () => _pick(),
@@ -318,7 +320,7 @@ class _SendScreenState extends State<SendScreen> {
               children: [
                 Expanded(
                   child: GlassButton(
-                    label: 'Add',
+                    label: l.add,
                     icon: CupertinoIcons.plus,
                     kind: GlassButtonKind.secondary,
                     onPressed: () => _pick(),
@@ -328,7 +330,7 @@ class _SendScreenState extends State<SendScreen> {
                 Expanded(
                   flex: 2,
                   child: GlassButton(
-                    label: 'Continue',
+                    label: l.continueAction,
                     icon: CupertinoIcons.qrcode_viewfinder,
                     onPressed: _goToScan,
                   ),
@@ -339,7 +341,7 @@ class _SendScreenState extends State<SendScreen> {
         if (_files.isEmpty) ...[
           Glass(
             onTap: () => _pick(),
-            semanticLabel: 'Choose files',
+            semanticLabel: l.chooseFiles,
             radius: 30,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 34),
             child: Column(
@@ -353,13 +355,13 @@ class _SendScreenState extends State<SendScreen> {
                 ),
                 const SizedBox(height: 18),
                 Text(
-                  'What are you sharing?',
+                  l.whatSharing,
                   textAlign: TextAlign.center,
                   style: AppText.title3.copyWith(color: c.label),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Videos, photos, apps, archives: there is no size limit.',
+                  l.noSizeLimit,
                   textAlign: TextAlign.center,
                   style: AppText.footnote.copyWith(color: c.secondaryLabel),
                 ),
@@ -370,7 +372,7 @@ class _SendScreenState extends State<SendScreen> {
           Padding(
             padding: const EdgeInsets.only(left: 18, bottom: 10),
             child: Text(
-              'Quick pick',
+              l.quickPick,
               style: AppText.footnote.copyWith(
                 color: c.secondaryLabel,
                 fontWeight: FontWeight.w600,
@@ -398,12 +400,12 @@ class _SendScreenState extends State<SendScreen> {
                 GlassRow(
                   leading: FileGlyph(fileName: file.name, size: 36),
                   title: file.name,
-                  subtitle: formatBytes(file.size),
+                  subtitle: l.bytes(file.size),
                   trailing: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () => _remove(file),
                     child: Tooltip(
-                      message: 'Remove ${file.name}',
+                      message: l.removeFile(file.name),
                       child: Padding(
                         padding: const EdgeInsets.all(4),
                         child: Icon(
@@ -416,7 +418,7 @@ class _SendScreenState extends State<SendScreen> {
                   ),
                 ),
               if (_files.length > _listLimit)
-                GlassRow(title: 'and ${_files.length - _listLimit} more'),
+                GlassRow(title: l.andMore(_files.length - _listLimit)),
             ],
           ),
       ],
@@ -425,8 +427,9 @@ class _SendScreenState extends State<SendScreen> {
 
   Widget _buildScan() {
     final c = context.palette;
+    final l = context.l10n;
     return GlassPage(
-      title: 'Scan code',
+      title: l.scanTitle,
       leading: _backButton(),
       children: [
         Glass(
@@ -440,13 +443,13 @@ class _SendScreenState extends State<SendScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _files.length == 1 ? _files.first.name : '${_files.length} files',
+                      _files.length == 1 ? _files.first.name : l.fileCount(_files.length),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppText.headline.copyWith(color: c.label),
                     ),
                     Text(
-                      formatBytes(_totalBytes),
+                      l.bytes(_totalBytes),
                       style: AppText.footnote.copyWith(color: c.secondaryLabel),
                     ),
                   ],
@@ -483,7 +486,7 @@ class _SendScreenState extends State<SendScreen> {
               Icon(CupertinoIcons.qrcode, color: c.accent, size: 22),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(_status, style: AppText.subhead.copyWith(color: c.label)),
+                child: Text(_status(l), style: AppText.subhead.copyWith(color: c.label)),
               ),
             ],
           ),
@@ -494,12 +497,13 @@ class _SendScreenState extends State<SendScreen> {
 
   Widget _buildConnecting() {
     final c = context.palette;
+    final l = context.l10n;
     return GlassPage(
-      title: 'Connecting',
+      title: l.connecting,
       largeTitle: false,
       leading: _backButton(),
       bottom: GlassButton(
-        label: 'Cancel',
+        label: l.cancel,
         kind: GlassButtonKind.secondary,
         onPressed: _back,
       ),
@@ -513,20 +517,24 @@ class _SendScreenState extends State<SendScreen> {
               decoration: BoxDecoration(shape: BoxShape.circle, gradient: c.brandGradient),
               child: const SizedBox.square(
                 dimension: 92,
-                child: Icon(CupertinoIcons.antenna_radiowaves_left_right, color: Colors.white, size: 40),
+                child: Icon(
+                  CupertinoIcons.antenna_radiowaves_left_right,
+                  color: Colors.white,
+                  size: 40,
+                ),
               ),
             ),
           ),
         ),
         const SizedBox(height: 26),
         Text(
-          _pairing?.deviceName ?? 'Receiver',
+          _pairing?.deviceName ?? l.receiverName,
           textAlign: TextAlign.center,
           style: AppText.title2.copyWith(color: c.label),
         ),
         const SizedBox(height: 8),
         Text(
-          _status,
+          _status(l),
           textAlign: TextAlign.center,
           style: AppText.subhead.copyWith(color: c.secondaryLabel),
         ),
@@ -544,12 +552,13 @@ class _KindChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     final style = fileStyle(kind);
     final label = switch (kind) {
-      FileKind.image => 'Photos',
-      FileKind.video => 'Videos',
-      FileKind.audio => 'Music',
-      _ => 'Documents',
+      FileKind.image => l.kindPhotos,
+      FileKind.video => l.kindVideos,
+      FileKind.audio => l.kindMusic,
+      _ => l.kindDocuments,
     };
     return Glass(
       onTap: onTap,
@@ -562,7 +571,12 @@ class _KindChip extends StatelessWidget {
         children: [
           IconTile(icon: style.icon, color: style.colors.last, size: 28),
           const SizedBox(width: 8),
-          Text(label, style: AppText.subhead.copyWith(color: c.label, fontWeight: FontWeight.w500)),
+          Flexible(
+            child: Text(
+              label,
+              style: AppText.subhead.copyWith(color: c.label, fontWeight: FontWeight.w500),
+            ),
+          ),
         ],
       ),
     );

@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import 'file_visuals.dart';
 import 'glass.dart';
@@ -28,14 +29,15 @@ class ReceivePanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     return GlassPage(
-      title: 'Receive',
-      subtitle: 'Let the sender scan this code. Files arrive encrypted, device to device.',
+      title: l.receive,
+      subtitle: l.receiveSubtitle,
       actions: [
         if (onRefresh != null && !connected)
           GlassIconButton(
             icon: CupertinoIcons.arrow_clockwise,
-            tooltip: 'Refresh QR code',
+            tooltip: l.refreshCode,
             onPressed: onRefresh,
           ),
       ],
@@ -76,7 +78,7 @@ class ReceivePanel extends StatelessWidget {
                                 dataModuleShape: QrDataModuleShape.circle,
                                 color: Color(0xFF14142B),
                               ),
-                              semanticsLabel: 'Secure pairing QR code',
+                              semanticsLabel: l.qrSemantics,
                             ),
                     ),
                   ),
@@ -95,10 +97,7 @@ class ReceivePanel extends StatelessWidget {
                 const Spinner(),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  status,
-                  style: AppText.subhead.copyWith(color: c.label),
-                ),
+                child: Text(status, style: AppText.subhead.copyWith(color: c.label)),
               ),
             ],
           ),
@@ -111,7 +110,7 @@ class ReceivePanel extends StatelessWidget {
               GlassRow(
                 leading: IconTile(icon: CupertinoIcons.device_phone_portrait, color: c.accent),
                 title: deviceName!,
-                subtitle: 'Visible to the sender as this name',
+                subtitle: l.visibleAs,
               ),
             ],
           ),
@@ -123,9 +122,9 @@ class ReceivePanel extends StatelessWidget {
           alignment: WrapAlignment.center,
           children: [
             StatusPill(label: 'AES-256-GCM', icon: CupertinoIcons.lock_fill, color: c.success),
-            StatusPill(label: 'No internet', icon: CupertinoIcons.wifi_slash, color: c.accent),
+            StatusPill(label: l.pillNoInternet, icon: CupertinoIcons.wifi_slash, color: c.accent),
             StatusPill(
-              label: 'Code refreshes itself',
+              label: l.pillCodeRefresh,
               icon: CupertinoIcons.timer,
               color: c.secondaryLabel,
             ),
@@ -180,6 +179,7 @@ class TransferPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     final width = MediaQuery.sizeOf(context).width;
     final ring = (width * 0.62).clamp(180.0, 260.0);
     final percent = (overallFraction.isFinite ? overallFraction.clamp(0.0, 1.0) : 0.0) * 100;
@@ -188,14 +188,14 @@ class TransferPanel extends StatelessWidget {
       largeTitle: false,
       leading: GlassIconButton(
         icon: CupertinoIcons.xmark,
-        tooltip: 'Cancel transfer',
+        tooltip: l.cancelTransfer,
         onPressed: onCancel,
       ),
       bottom: Row(
         children: [
           Expanded(
             child: GlassButton(
-              label: paused ? 'Resume' : 'Pause',
+              label: paused ? l.resume : l.pause,
               icon: paused ? CupertinoIcons.play_fill : CupertinoIcons.pause_fill,
               kind: GlassButtonKind.secondary,
               onPressed: waiting ? null : onPause,
@@ -204,7 +204,7 @@ class TransferPanel extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: GlassButton(
-              label: 'Cancel',
+              label: l.cancel,
               icon: CupertinoIcons.stop_fill,
               kind: GlassButtonKind.destructive,
               onPressed: onCancel,
@@ -237,7 +237,7 @@ class TransferPanel extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            '${percent.toStringAsFixed(percent >= 10 ? 0 : 1)}%',
+                            '${percent.toStringAsFixed(percent >= 10 ? 0 : 1).replaceAll('.', l.decimalSeparator)}%',
                             style: AppText.largeTitle.copyWith(
                               color: c.label,
                               fontSize: 50,
@@ -261,7 +261,7 @@ class TransferPanel extends StatelessWidget {
         const SizedBox(height: 14),
         Center(
           child: StatusPill(
-            label: paused ? 'Paused' : status,
+            label: paused ? l.paused : status,
             icon: paused
                 ? CupertinoIcons.pause_circle_fill
                 : waiting
@@ -281,7 +281,7 @@ class TransferPanel extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      fileName.isEmpty ? 'Preparing…' : fileName,
+                      fileName.isEmpty ? l.preparingFile : fileName,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: AppText.headline.copyWith(color: c.label),
@@ -305,16 +305,16 @@ class TransferPanel extends StatelessWidget {
         const SizedBox(height: 12),
         _Metrics(
           items: [
-            (CupertinoIcons.speedometer, 'Speed', speed),
-            (CupertinoIcons.timer, 'Time left', eta),
-            if (queueLabel != null) (CupertinoIcons.square_stack_3d_up, 'Files', queueLabel!),
+            (CupertinoIcons.speedometer, l.speed, speed),
+            (CupertinoIcons.timer, l.timeLeft, eta),
+            if (queueLabel != null) (CupertinoIcons.square_stack_3d_up, l.files, queueLabel!),
           ],
         ),
         if (wifiOff) ...[
           const SizedBox(height: 14),
           Center(
             child: StatusPill(
-              label: 'Wi-Fi is off. Turn it on for full speed.',
+              label: l.wifiOff,
               icon: CupertinoIcons.wifi_exclamationmark,
               color: c.warning,
             ),
@@ -334,6 +334,7 @@ class _PeerHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     final initial = name.trim().isEmpty ? '?' : name.trim().characters.first.toUpperCase();
     return Glass(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -344,10 +345,7 @@ class _PeerHeader extends StatelessWidget {
             child: SizedBox.square(
               dimension: 40,
               child: Center(
-                child: Text(
-                  initial,
-                  style: AppText.headline.copyWith(color: Colors.white),
-                ),
+                child: Text(initial, style: AppText.headline.copyWith(color: Colors.white)),
               ),
             ),
           ),
@@ -357,7 +355,7 @@ class _PeerHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  outgoing ? 'Sending to' : 'Receiving from',
+                  outgoing ? l.sendingTo : l.receivingFrom,
                   style: AppText.caption.copyWith(color: c.secondaryLabel),
                 ),
                 Text(
@@ -371,7 +369,7 @@ class _PeerHeader extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Semantics(
-            label: 'Connected',
+            label: l.connected,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
@@ -520,13 +518,14 @@ class TransferResultPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     final tone = completed ? c.success : c.warning;
     return GlassPage(
-      title: completed ? 'Complete' : 'Interrupted',
+      title: completed ? l.complete : l.interrupted,
       largeTitle: false,
       leading: const SizedBox.shrink(),
       bottom: GlassButton(
-        label: completed ? 'Done' : 'Back to home',
+        label: completed ? l.done : l.backHome,
         icon: completed ? CupertinoIcons.checkmark_alt : CupertinoIcons.house_fill,
         onPressed: onDone,
       ),
@@ -534,11 +533,7 @@ class TransferResultPanel extends StatelessWidget {
         const SizedBox(height: 8),
         Center(child: _ResultBadge(completed: completed, color: tone)),
         const SizedBox(height: 22),
-        Text(
-          headline,
-          textAlign: TextAlign.center,
-          style: AppText.title1.copyWith(color: c.label),
-        ),
+        Text(headline, textAlign: TextAlign.center, style: AppText.title1.copyWith(color: c.label)),
         const SizedBox(height: 8),
         Text(
           message,
@@ -552,8 +547,7 @@ class TransferResultPanel extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final fact in facts)
-                StatusPill(label: fact.$2, icon: fact.$1, color: c.accent),
+              for (final fact in facts) StatusPill(label: fact.$2, icon: fact.$1, color: c.accent),
             ],
           ),
         ],
@@ -566,10 +560,7 @@ class TransferResultPanel extends StatelessWidget {
                 Icon(CupertinoIcons.arrow_clockwise_circle_fill, color: c.accent, size: 26),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: Text(
-                    savedLabel!,
-                    style: AppText.subhead.copyWith(color: c.label),
-                  ),
+                  child: Text(savedLabel!, style: AppText.subhead.copyWith(color: c.label)),
                 ),
               ],
             ),
@@ -578,7 +569,7 @@ class TransferResultPanel extends StatelessWidget {
         if (files.isNotEmpty) ...[
           const SizedBox(height: 24),
           GlassSection(
-            header: files.length == 1 ? 'File' : '${files.length} files',
+            header: files.length == 1 ? l.fileSingle : l.fileCount(files.length),
             dividerIndent: 66,
             children: [
               for (final file in files)
@@ -589,7 +580,7 @@ class TransferResultPanel extends StatelessWidget {
                   onTap: onOpen != null && file.path != null ? () => onOpen!(file) : null,
                   trailing: onOpen != null && file.path != null
                       ? Text(
-                          'Open',
+                          l.open,
                           style: AppText.subhead.copyWith(
                             color: c.accent,
                             fontWeight: FontWeight.w600,

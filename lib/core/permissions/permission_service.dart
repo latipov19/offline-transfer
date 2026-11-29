@@ -77,11 +77,6 @@ class PermissionService {
     return PermissionResult.granted;
   }
 
-  Future<bool> requestCamera() async {
-    if (kIsWeb) return true;
-    return (await Permission.camera.request()).isGranted;
-  }
-
   Future<int> _getAndroidSdkInt() async {
     final cached = _cachedSdkInt;
     if (cached != null) return cached;

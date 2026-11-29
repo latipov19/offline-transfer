@@ -142,23 +142,8 @@ class TransferRepository {
     await item.save();
   }
 
-  Future<void> updateStatus(String transferId, TransferStatus status) async {
-    final item = _box.get(transferId);
-    if (item == null) return;
-    item
-      ..status = status
-      ..updatedAt = DateTime.now();
-    await item.save();
-  }
-
-  TransferItem? getTransfer(String transferId) => _box.get(transferId);
-
   List<TransferItem> getAllTransfers() =>
       _box.values.toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-
-  List<TransferItem> getResumableTransfers() =>
-      _box.values.where((t) => t.isResumable).toList()
-        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
   /// Removes the record and, for unfinished downloads, the partial data.
   Future<void> deleteTransfer(String transferId) async {

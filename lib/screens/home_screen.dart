@@ -1,17 +1,17 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:permission_handler/permission_handler.dart'
-    show openAppSettings;
+import 'package:permission_handler/permission_handler.dart' show openAppSettings;
 
 import '../core/constants/app_constants.dart';
 import '../core/permissions/permission_service.dart';
-import '../core/utils/app_utils.dart';
+import '../l10n/l10n.dart';
 import '../models/transfer_item.dart';
 import '../theme/app_theme.dart';
 import '../widgets/file_visuals.dart';
 import '../widgets/glass.dart';
 import 'history_screen.dart';
+import 'intro_screen.dart';
 import 'receive_screen.dart';
 import 'send_screen.dart';
 import 'settings_screen.dart';
@@ -35,6 +35,7 @@ class _HomeScreenState extends State<HomeScreen> {
         needsStorage: !isSender,
       );
       if (!mounted) return;
+      final l = context.l10n;
       switch (result) {
         case PermissionResult.permanentlyDenied:
           await _explainPermissions();
@@ -42,7 +43,7 @@ class _HomeScreenState extends State<HomeScreen> {
         case PermissionResult.denied:
           showGlassToast(
             context,
-            'Nearby, Bluetooth and Wi-Fi access are needed to find the other device',
+            l.permissionsNeeded,
             icon: CupertinoIcons.exclamationmark_triangle_fill,
             color: context.palette.warning,
           );
@@ -50,7 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
         case PermissionResult.locationServiceOff:
           showGlassToast(
             context,
-            'Turn on Location so this phone can discover nearby devices',
+            l.locationOff,
             icon: CupertinoIcons.location_slash_fill,
             color: context.palette.warning,
           );
@@ -58,8 +59,7 @@ class _HomeScreenState extends State<HomeScreen> {
         case PermissionResult.granted:
           await Navigator.of(context).push(
             CupertinoPageRoute<void>(
-              builder: (_) =>
-                  isSender ? const SendScreen() : const ReceiveScreen(),
+              builder: (_) => isSender ? const SendScreen() : const ReceiveScreen(),
             ),
           );
       }
@@ -69,27 +69,26 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _explainPermissions() async {
+    final l = context.l10n;
     final open = await showGlassDialog<bool>(
       context: context,
-      title: 'Permissions needed',
-      message:
-          'Offline Transfer uses Bluetooth, Wi-Fi and the camera to pair devices. '
-          'Enable them in Settings.',
-      actions: const [
-        GlassDialogAction(label: 'Not now', value: false),
-        GlassDialogAction(label: 'Open Settings', value: true, isDefault: true),
+      title: l.permissionsTitle,
+      message: l.permissionsMessage,
+      actions: [
+        GlassDialogAction(label: l.notNow, value: false),
+        GlassDialogAction(label: l.openSettings, value: true, isDefault: true),
       ],
     );
     if (open == true) await openAppSettings();
   }
 
   void _open(Widget page) =>
-      Navigator.of(context)
-          .push(CupertinoPageRoute<void>(builder: (_) => page));
+      Navigator.of(context).push(CupertinoPageRoute<void>(builder: (_) => page));
 
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     return Scaffold(
       backgroundColor: c.base,
       body: AuroraBackground(
@@ -97,9 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
           bottom: false,
           child: PageContent(
             child: CustomScrollView(
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
-              ),
+              physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
               slivers: [
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
@@ -107,7 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: [
                       Row(
                         children: [
-                          const AppLogo(size: 44),
+                          const AppLogo(size: 44, heroTag: IntroScreen.logoHeroTag),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -117,17 +114,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                   AppConstants.appName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: AppText.headline.copyWith(
-                                    color: c.label,
-                                  ),
+                                  style: AppText.headline.copyWith(color: c.label),
                                 ),
                                 Text(
-                                  'Ready · no internet needed',
+                                  l.homeStatus,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: AppText.footnote.copyWith(
-                                    color: c.secondaryLabel,
-                                  ),
+                                  style: AppText.footnote.copyWith(color: c.secondaryLabel),
                                 ),
                               ],
                             ),
@@ -135,45 +128,38 @@ class _HomeScreenState extends State<HomeScreen> {
                           const SizedBox(width: 8),
                           GlassIconButton(
                             icon: CupertinoIcons.gear_alt_fill,
-                            tooltip: 'Settings',
+                            tooltip: l.settings,
                             onPressed: () => _open(const SettingsScreen()),
                           ),
                         ],
                       ),
                       const SizedBox(height: 34),
                       Text(
-                        'Share anything.\nAt full speed.',
-                        style: AppText.largeTitle.copyWith(
-                          color: c.label,
-                          fontSize: 38,
-                        ),
+                        l.homeHeadline,
+                        style: AppText.largeTitle.copyWith(color: c.label, fontSize: 38),
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        'Device to device over Wi-Fi Direct. Encrypted, verified, any size.',
-                        style: AppText.subhead.copyWith(
-                          color: c.secondaryLabel,
-                        ),
+                        l.homeSubtitle,
+                        style: AppText.subhead.copyWith(color: c.secondaryLabel),
                       ),
                       const SizedBox(height: 28),
                       _ActionCard(
-                        title: 'Send',
-                        subtitle: 'Pick files, then scan the receiver’s code',
+                        title: l.send,
+                        subtitle: l.sendHint,
                         icon: CupertinoIcons.arrow_up,
                         primary: true,
                         onTap: () => _start(true),
                       ),
                       const SizedBox(height: 14),
                       _ActionCard(
-                        title: 'Receive',
-                        subtitle: 'Show a code to the sending device',
+                        title: l.receive,
+                        subtitle: l.receiveHint,
                         icon: CupertinoIcons.arrow_down,
                         onTap: () => _start(false),
                       ),
                       const SizedBox(height: 30),
-                      _RecentTransfers(
-                        onOpenHistory: () => _open(const HistoryScreen()),
-                      ),
+                      _RecentTransfers(onOpenHistory: () => _open(const HistoryScreen())),
                       const SizedBox(height: 26),
                       Wrap(
                         spacing: 8,
@@ -186,12 +172,12 @@ class _HomeScreenState extends State<HomeScreen> {
                             color: c.success,
                           ),
                           StatusPill(
-                            label: 'SHA-256 verified',
+                            label: l.pillVerified,
                             icon: CupertinoIcons.checkmark_seal_fill,
                             color: c.accent,
                           ),
                           StatusPill(
-                            label: 'Resumes after drops',
+                            label: l.pillResume,
                             icon: CupertinoIcons.arrow_clockwise,
                             color: c.secondaryLabel,
                           ),
@@ -204,10 +190,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 // screens and simply follows the content on short ones.
                 const SliverFillRemaining(
                   hasScrollBody: false,
-                  child: Align(
-                    alignment: Alignment.bottomCenter,
-                    child: _Credit(),
-                  ),
+                  child: Align(alignment: Alignment.bottomCenter, child: CreditLine()),
                 ),
               ],
             ),
@@ -218,37 +201,32 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _Credit extends StatelessWidget {
-  const _Credit();
+/// "Created by Latipov", with the name emphasised in every language.
+class CreditLine extends StatelessWidget {
+  const CreditLine({super.key});
+
+  static const author = 'Latipov';
 
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    // Split the localized sentence around the name so it can be styled.
+    final parts = context.l10n.createdBy('\u0000').split('\u0000');
     return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        32,
-        20,
-        MediaQuery.paddingOf(context).bottom + 18,
-      ),
+      padding: EdgeInsets.fromLTRB(20, 32, 20, MediaQuery.paddingOf(context).bottom + 18),
       child: Text.rich(
         TextSpan(
           children: [
-            const TextSpan(text: 'Created by '),
+            TextSpan(text: parts.first),
             TextSpan(
-              text: 'Latipov',
-              style: TextStyle(
-                color: c.secondaryLabel,
-                fontWeight: FontWeight.w700,
-              ),
+              text: author,
+              style: TextStyle(color: c.secondaryLabel, fontWeight: FontWeight.w700),
             ),
+            if (parts.length > 1) TextSpan(text: parts.last),
           ],
         ),
         textAlign: TextAlign.center,
-        style: AppText.footnote.copyWith(
-          color: c.tertiaryLabel,
-          letterSpacing: 0.2,
-        ),
+        style: AppText.footnote.copyWith(color: c.tertiaryLabel, letterSpacing: 0.2),
       ),
     );
   }
@@ -273,9 +251,7 @@ class _ActionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.palette;
     final foreground = primary ? Colors.white : c.label;
-    final secondary = primary
-        ? Colors.white.withValues(alpha: 0.82)
-        : c.secondaryLabel;
+    final secondary = primary ? Colors.white.withValues(alpha: 0.82) : c.secondaryLabel;
     return Glass(
       onTap: onTap,
       semanticLabel: title,
@@ -295,11 +271,7 @@ class _ActionCard extends StatelessWidget {
             ),
             child: SizedBox.square(
               dimension: 52,
-              child: Icon(
-                icon,
-                size: 26,
-                color: primary ? Colors.white : c.accent,
-              ),
+              child: Icon(icon, size: 26, color: primary ? Colors.white : c.accent),
             ),
           ),
           const SizedBox(width: 16),
@@ -309,10 +281,7 @@ class _ActionCard extends StatelessWidget {
               children: [
                 Text(title, style: AppText.title2.copyWith(color: foreground)),
                 const SizedBox(height: 3),
-                Text(
-                  subtitle,
-                  style: AppText.footnote.copyWith(color: secondary),
-                ),
+                Text(subtitle, style: AppText.footnote.copyWith(color: secondary)),
               ],
             ),
           ),
@@ -332,32 +301,31 @@ class _RecentTransfers extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     return ValueListenableBuilder<Box<TransferItem>>(
-      valueListenable: Hive.box<TransferItem>(AppConstants.transferBox)
-          .listenable(),
+      valueListenable: Hive.box<TransferItem>(AppConstants.transferBox).listenable(),
       builder: (context, box, _) {
         final recent = box.values.toList()
           ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
         return GlassSection(
-          header: 'Recent',
+          header: l.recent,
           dividerIndent: recent.isEmpty ? 16 : 66,
           children: [
             for (final item in recent.take(3))
               GlassRow(
                 leading: FileGlyph(fileName: item.fileName, size: 36),
                 title: item.fileName,
-                subtitle:
-                    '${item.isSender ? 'Sent' : 'Received'} · ${formatBytes(item.fileSize)}'
-                    ' · ${item.statusLabel}',
+                subtitle: [
+                  item.isSender ? l.directionSent : l.directionReceived,
+                  l.bytes(item.fileSize),
+                  l.statusLabel(item.status),
+                ].join(' · '),
                 onTap: onOpenHistory,
               ),
             GlassRow(
-              leading: IconTile(
-                icon: CupertinoIcons.clock_fill,
-                color: c.brand[0],
-              ),
-              title: 'Transfer history',
-              subtitle: recent.isEmpty ? 'Nothing sent or received yet' : null,
+              leading: IconTile(icon: CupertinoIcons.clock_fill, color: c.brand[0]),
+              title: l.transferHistory,
+              subtitle: recent.isEmpty ? l.historyEmptyShort : null,
               chevron: true,
               onTap: onOpenHistory,
             ),

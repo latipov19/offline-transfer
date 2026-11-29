@@ -9,6 +9,11 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # Localization (Uzbek, Russian, English) generated from lib/l10n/*.arb
+  intl: any
 
   # Nearby Connections (discovery + connection lifecycle). File data, control
   # payloads and acceptance run through the native TransferEngine.
@@ -66,6 +71,7 @@ flutter_launcher_icons:
 
 flutter:
   uses-material-design: true
+  generate: true
 
   assets:
     - assets/images/

@@ -17,6 +17,8 @@ Offline Transfer lets you send and receive files between devices over Wi-Fi Dire
 - 📂 **All File Types** — Images, videos, documents, archives, and more
 - 📜 **Transfer History** — Persistent history stored locally with Hive
 - 🪟 **Liquid-glass UI** — iOS-style glass, large titles, live dark / light / system theme
+- 🌐 **Three languages** — O‘zbekcha, Русский, English (switch live in Settings, or follow the phone)
+- ✨ **Animated intro** — the logo assembles and flies into the home screen; tap to skip
 
 ---
 
@@ -103,6 +105,11 @@ tool/
 └── generate_icon_sources.dart  # Rebuilds icons from icon/*.webp
 ```
 
+### Translations
+
+Texts live in `lib/l10n/app_en.arb` (template), `app_uz.arb` and `app_ru.arb`.
+Edit them, then run `flutter gen-l10n` (it also runs automatically on build).
+
 ### App icon
 
 The artwork lives in `icon/`. To regenerate every launcher size:
@@ -123,6 +130,15 @@ dart run flutter_launcher_icons
 - No internet connection required — your data never leaves the two devices
 
 See [docs/TRANSFER_VALIDATION.md](docs/TRANSFER_VALIDATION.md) for the protocol details.
+
+---
+
+## 🧪 Tests
+
+```bash
+flutter test                                   # protocol, localization, UI in 3 languages
+cd android && ./gradlew :app:testDebugUnitTest # native AES-GCM record codec
+```
 
 ---
 

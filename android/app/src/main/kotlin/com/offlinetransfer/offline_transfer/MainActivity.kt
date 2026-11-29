@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
                 try {
                     when (call.method) {
                         "start" -> {
+                            (call.arguments as? Map<*, *>)?.let(TransferForegroundService::applyLabels)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 startForegroundService(intent)
                             } else {

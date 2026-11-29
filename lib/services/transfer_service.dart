@@ -9,7 +9,6 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/constants/app_constants.dart';
-import '../core/utils/app_utils.dart';
 import '../models/protocol.dart';
 import '../models/transfer_item.dart';
 import 'nearby_service.dart';
@@ -111,7 +110,7 @@ class TransferService {
     try {
       final source = item.sourcePath;
       if (source == null || source.isEmpty) {
-        throw const TransferFailure('The original file is no longer available');
+        throw const TransferFailure(FailureReason.sourceMissing);
       }
       subscriptions.add(
         _controlStream.listen((raw) {
@@ -137,9 +136,7 @@ class TransferService {
               job.cancelled = true;
             case MessageType.error:
               job.remoteFailed = true;
-              job.error ??= TransferFailure(
-                message.payload['m'] as String? ?? 'The receiver stopped the transfer',
-              );
+              job.error ??= TransferFailure.fromPayload(message.payload);
             default:
               break;
           }
@@ -165,7 +162,7 @@ class TransferService {
             case EngineEventType.sendError:
               job.error ??= event.cancelled
                   ? const TransferCancelled()
-                  : TransferFailure(_humanize(event.message));
+                  : _classify(event.message);
             default:
               break;
           }
@@ -188,13 +185,13 @@ class TransferService {
         [job],
         () => offset != null,
         timeout: responseTimeout,
-        message: 'The receiver did not respond',
+        reason: FailureReason.noResponse,
       );
       final start = offset!;
       if (start < 0 ||
           start > size ||
           (start % AppConstants.recordSize != 0 && start != size)) {
-        throw const TransferFailure('The receiver asked for an invalid position');
+        throw const TransferFailure(FailureReason.invalidResume);
       }
       job.bytes = start;
       job.speed.reset(start);
@@ -213,7 +210,7 @@ class TransferService {
         [job],
         () => digest != null,
         stall: stallTimeout,
-        message: 'The connection stalled',
+        reason: FailureReason.stalled,
       );
       emit(TransferProgressStatus.verifying);
       await _sendControl(job, MessageType.complete, {'tid': id, 'fh': digest});
@@ -222,7 +219,7 @@ class TransferService {
         () => verified,
         timeout: verificationTimeout,
         stall: stallTimeout,
-        message: 'The receiver did not confirm the file',
+        reason: FailureReason.notConfirmed,
       );
       emit(TransferProgressStatus.completed);
     } on TransferCancelled {
@@ -231,11 +228,11 @@ class TransferService {
       rethrow;
     } catch (error) {
       final failure = _asFailure(error);
-      emit(TransferProgressStatus.failed, error: failure.message);
+      emit(TransferProgressStatus.failed, error: failure.toString());
       await _quietly(() => _engine.cancelSend(id));
       if (!job.remoteFailed) {
         await _quietly(
-          () => _sendControl(job, MessageType.error, {'tid': id, 'm': failure.message}),
+          () => _sendControl(job, MessageType.error, failure.toPayload(id)),
         );
       }
       throw failure;
@@ -276,9 +273,7 @@ class TransferService {
           case MessageType.hello:
             final parsed = _tryParse(() => HelloPayload.fromJson(message.payload));
             if (parsed == null || parsed.protocolVersion != AppConstants.protocolVersion) {
-              session.error ??= const TransferFailure(
-                'The other device runs a different app version. Update both devices.',
-              );
+              session.error ??= const TransferFailure(FailureReason.versionMismatch);
             } else {
               hello = parsed;
             }
@@ -288,9 +283,9 @@ class TransferService {
           case MessageType.transferInit:
             final init = _tryParse(() => TransferInitPayload.fromJson(message.payload));
             if (hello == null) {
-              session.error ??= const TransferFailure('The sender could not be verified');
+              session.error ??= const TransferFailure(FailureReason.unverified);
             } else if (init == null) {
-              session.error ??= const TransferFailure('Received invalid file details');
+              session.error ??= const TransferFailure(FailureReason.invalidMetadata);
             } else {
               queue.add(init);
             }
@@ -307,9 +302,7 @@ class TransferService {
             session.cancelled = true;
             file?.cancelled = true;
           case MessageType.error:
-            final failure = TransferFailure(
-              message.payload['m'] as String? ?? 'The sender stopped the transfer',
-            );
+            final failure = TransferFailure.fromPayload(message.payload);
             session.remoteFailed = true;
             session.error ??= failure;
             if (file != null) {
@@ -357,11 +350,12 @@ class TransferService {
               file.error ??= const TransferCancelled();
             } else if (event.code == 'noSpace') {
               file.error ??= TransferFailure(
-                'Not enough storage. ${formatBytes(event.needed ?? 0)} needed, '
-                '${formatBytes(event.available ?? 0)} free.',
+                FailureReason.noSpace,
+                needed: event.needed,
+                available: event.available,
               );
             } else {
-              file.error ??= TransferFailure(_humanize(event.message));
+              file.error ??= _classify(event.message);
             }
           default:
             break;
@@ -375,7 +369,7 @@ class TransferService {
         [session],
         () => hello != null,
         timeout: helloTimeout,
-        message: 'The sender could not be verified',
+        reason: FailureReason.unverified,
       );
       onHello(hello!);
       while (true) {
@@ -428,7 +422,7 @@ class TransferService {
     _fileJob = job;
     try {
       if (!RegExp(r'^[a-zA-Z0-9-]{1,64}$').hasMatch(id) || init.fileSize < 0) {
-        throw const TransferFailure('Received invalid file details');
+        throw const TransferFailure(FailureReason.invalidMetadata);
       }
       final directory = await _receiveDirectory();
       final incoming = Directory(p.join(directory.path, AppConstants.incomingFolder));
@@ -453,29 +447,37 @@ class TransferService {
         ..touch();
       job.speed.reset(offset);
       emit(TransferProgressStatus.connecting);
-      await _engine.armReceive(
-        transferId: id,
-        key: session.key,
-        partPath: part.path,
-        offset: offset,
-        size: init.fileSize,
-      );
+      try {
+        await _engine.armReceive(
+          transferId: id,
+          key: session.key,
+          partPath: part.path,
+          offset: offset,
+          size: init.fileSize,
+        );
+      } on PlatformException catch (error) {
+        if (error.code != 'NO_SPACE') rethrow;
+        final details = error.details is Map ? error.details as Map : const {};
+        throw TransferFailure(
+          FailureReason.noSpace,
+          needed: (details['needed'] as num?)?.toInt(),
+          available: (details['available'] as num?)?.toInt(),
+        );
+      }
       await _sendControl(job, MessageType.transferResume, {'tid': id, 'off': offset});
       emit(TransferProgressStatus.transferring);
       await _waitFor(
         [session, job],
         () => state.localDigest != null && state.remoteDigest != null,
         stall: stallTimeout,
-        message: 'The connection stalled',
+        reason: FailureReason.stalled,
       );
       emit(TransferProgressStatus.verifying);
       if (state.localDigest != state.remoteDigest) {
         await _deleteQuietly(part);
         await _deleteQuietly(meta);
         await _deleteQuietly(checkpoint);
-        throw const TransferFailure(
-          'Integrity check failed, so the file was discarded. Please send it again.',
-        );
+        throw const TransferFailure(FailureReason.integrity);
       }
       final destination = await _uniquePath(directory, sanitizeFileName(init.fileName));
       await part.rename(destination);
@@ -491,11 +493,11 @@ class TransferService {
     } catch (error) {
       final failure = _asFailure(error, savedBytes: state.savedBytes);
       if (state.savedBytes != null) job.bytes = state.savedBytes!;
-      emit(TransferProgressStatus.failed, error: failure.message);
+      emit(TransferProgressStatus.failed, error: failure.toString());
       await _quietly(() => _engine.cancelReceive(id));
       if (!job.remoteFailed && !session.remoteFailed) {
         await _quietly(
-          () => _sendControl(job, MessageType.error, {'tid': id, 'm': failure.message}),
+          () => _sendControl(job, MessageType.error, failure.toPayload(id)),
         );
       }
       throw failure;
@@ -591,7 +593,7 @@ class TransferService {
     bool Function() ready, {
     Duration? timeout,
     Duration? stall,
-    String message = 'Timed out',
+    FailureReason reason = FailureReason.stalled,
   }) async {
     var deadline = timeout == null ? null : DateTime.now().add(timeout);
     while (true) {
@@ -607,9 +609,9 @@ class TransferService {
           job.touch();
         }
       } else {
-        if (deadline != null && now.isAfter(deadline)) throw TransferFailure(message);
+        if (deadline != null && now.isAfter(deadline)) throw TransferFailure(reason);
         if (stall != null && jobs.any((job) => now.difference(job.lastActivity) > stall)) {
-          throw TransferFailure(message);
+          throw TransferFailure(reason);
         }
       }
       final wake = _wake = Completer<void>();
@@ -645,7 +647,7 @@ class TransferService {
   ) async {
     final bytes = ProtocolMessage(type: type, payload: payload).authenticatedBytes(key);
     if (bytes.length > AppConstants.maxControlPayload) {
-      throw const TransferFailure('File details are too large to send');
+      throw const TransferFailure(FailureReason.metadataTooLarge);
     }
     await _sendControlBytes(bytes);
   }
@@ -676,40 +678,37 @@ class TransferService {
   }
 
   TransferFailure _asFailure(Object error, {int? savedBytes}) {
-    if (error is TransferFailure) {
-      return savedBytes == null ? error : TransferFailure(error.message, savedBytes: savedBytes);
-    }
-    if (error is PlatformException) {
-      return TransferFailure(_humanize(error.message), savedBytes: savedBytes);
-    }
-    if (error is FileSystemException) {
-      return TransferFailure(
-        'Could not write the file: ${error.osError?.message ?? error.message}',
-        savedBytes: savedBytes,
-      );
-    }
-    return TransferFailure(_humanize(error.toString()), savedBytes: savedBytes);
+    final failure = switch (error) {
+      TransferFailure() => error,
+      PlatformException() => _classify(error.message),
+      FileSystemException() => TransferFailure(
+        FailureReason.writeFailed,
+        detail: error.osError?.message ?? error.message,
+      ),
+      _ => _classify(error.toString()),
+    };
+    return failure.withSaved(savedBytes);
   }
 
-  static String _humanize(String? message) {
+  /// Maps a native or platform error message onto a [FailureReason].
+  static TransferFailure _classify(String? message) {
     final text = (message ?? '').trim();
     final lower = text.toLowerCase();
-    if (lower.isEmpty) return 'The transfer failed';
-    if (lower.contains('connection lost') ||
-        lower.contains('closed before') ||
-        lower.contains('broken pipe') ||
-        lower.contains('epipe') ||
-        lower.contains('not connected')) {
-      return 'The connection was lost';
-    }
-    if (lower.contains('integrity') || lower.contains('tampered')) {
-      return 'Data was corrupted in transit, so it was rejected';
-    }
-    if (lower.contains('changed')) return 'The file changed while it was being sent';
-    if (lower.contains('no longer available') || lower.contains('filenotfound')) {
-      return 'The original file is no longer available';
-    }
-    return text;
+    final reason = switch (lower) {
+      _ when lower.contains('connection lost') ||
+              lower.contains('closed before') ||
+              lower.contains('broken pipe') ||
+              lower.contains('epipe') ||
+              lower.contains('not connected') =>
+        FailureReason.connectionLost,
+      _ when lower.contains('integrity') || lower.contains('tampered') =>
+        FailureReason.corrupted,
+      _ when lower.contains('changed') => FailureReason.fileChanged,
+      _ when lower.contains('no longer available') || lower.contains('filenotfound') =>
+        FailureReason.sourceMissing,
+      _ => FailureReason.unknown,
+    };
+    return TransferFailure(reason, detail: text.isEmpty ? null : text);
   }
 
   static String sanitizeFileName(String name) {
@@ -776,7 +775,7 @@ class _Job {
     final failure = error;
     if (failure is TransferCancelled) throw failure;
     if (failure is TransferFailure) throw failure;
-    if (failure != null) throw TransferFailure('$failure');
+    if (failure != null) throw TransferFailure(FailureReason.unknown, detail: '$failure');
   }
 }
 
@@ -824,16 +823,87 @@ class TransferCancelled implements Exception {
   String toString() => 'Transfer cancelled';
 }
 
+/// Why a transfer failed. The UI turns this into text in the user's language,
+/// and it is what peers exchange, so each side reads the error in its own.
+enum FailureReason {
+  noResponse,
+  invalidResume,
+  stalled,
+  notConfirmed,
+  versionMismatch,
+  unverified,
+  invalidMetadata,
+  peerStopped,
+  noSpace,
+  integrity,
+  connectionLost,
+  corrupted,
+  fileChanged,
+  sourceMissing,
+  writeFailed,
+  metadataTooLarge,
+  unknown,
+}
+
 class TransferFailure implements Exception {
-  final String message;
+  const TransferFailure(
+    this.reason, {
+    this.detail,
+    this.savedBytes,
+    this.needed,
+    this.available,
+    this.remote = false,
+  });
+
+  final FailureReason reason;
+
+  /// Technical detail (English, for logs and unknown errors).
+  final String? detail;
 
   /// Bytes kept on the receiver for resuming, when known.
   final int? savedBytes;
 
-  const TransferFailure(this.message, {this.savedBytes});
+  /// For [FailureReason.noSpace]: bytes required and free.
+  final int? needed;
+  final int? available;
+
+  /// Reported by the other device rather than detected here.
+  final bool remote;
+
+  TransferFailure withSaved(int? bytes) => bytes == null
+      ? this
+      : TransferFailure(
+          reason,
+          detail: detail,
+          savedBytes: bytes,
+          needed: needed,
+          available: available,
+          remote: remote,
+        );
+
+  /// Error payload for the peer.
+  Map<String, dynamic> toPayload(String tid) => {
+    'tid': tid,
+    'r': reason.name,
+    'm': ?detail,
+    'n': ?needed,
+    'a': ?available,
+  };
+
+  factory TransferFailure.fromPayload(Map<String, dynamic> payload) {
+    final name = payload['r'];
+    final reason = FailureReason.values.where((r) => r.name == name).firstOrNull;
+    return TransferFailure(
+      reason == null || reason == FailureReason.unknown ? FailureReason.peerStopped : reason,
+      detail: payload['m'] as String?,
+      needed: (payload['n'] as num?)?.toInt(),
+      available: (payload['a'] as num?)?.toInt(),
+      remote: true,
+    );
+  }
 
   @override
-  String toString() => message;
+  String toString() => detail == null ? reason.name : '${reason.name}: $detail';
 }
 
 enum TransferProgressStatus {
@@ -877,8 +947,4 @@ class TransferProgress {
   double? get eta => speedBps < 1024 || status == TransferProgressStatus.paused
       ? null
       : max(0, totalBytes - bytesTransferred) / speedBps;
-
-  String get speedLabel => formatSpeed(speedBps);
-
-  String get etaLabel => formatDuration(eta);
 }

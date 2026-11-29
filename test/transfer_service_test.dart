@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_transfer/core/constants/app_constants.dart';
 import 'package:offline_transfer/models/protocol.dart';
@@ -80,18 +81,11 @@ class FakeEngine implements TransferEngine {
   }) async {
     cancelled.remove(transferId);
     if (link.noSpace) {
-      emit(
-        EngineEvent(
-          type: EngineEventType.recvError,
-          transferId: transferId,
-          message: 'Not enough storage space',
-          code: 'noSpace',
-          needed: size,
-          available: 1024,
-          checkpoint: offset,
-        ),
+      // Like the native engine: refused synchronously, before any data moves.
+      throw PlatformException(
+        code: 'NO_SPACE',
+        details: {'needed': size - offset, 'available': 1024},
       );
-      return;
     }
     final file = File(partPath);
     if (!file.existsSync()) file.createSync(recursive: true);
@@ -429,7 +423,7 @@ void main() {
     await expectLater(
       link.sender.sendFile(item: item, sessionKey: link.key).timeout(const Duration(seconds: 5)),
       throwsA(
-        isA<TransferFailure>().having((f) => f.message, 'message', contains('stalled')),
+        isA<TransferFailure>().having((f) => f.reason, 'reason', FailureReason.stalled),
       ),
     );
   });
@@ -493,7 +487,7 @@ void main() {
     await link.session;
     expect(
       link.sessionError,
-      isA<TransferFailure>().having((f) => f.message, 'message', contains('version')),
+      isA<TransferFailure>().having((f) => f.reason, 'reason', FailureReason.versionMismatch),
     );
   });
 
@@ -502,14 +496,22 @@ void main() {
     await link.hello();
     link.noSpace = true;
     final item = await source('big', 2 * _record);
+    // The sender learns the reason as a code, so it can explain it in its own language.
     await expectLater(
       link.sender.sendFile(item: item, sessionKey: link.key),
-      throwsA(isA<TransferFailure>()),
+      throwsA(
+        isA<TransferFailure>()
+            .having((f) => f.reason, 'reason', FailureReason.noSpace)
+            .having((f) => f.remote, 'remote', isTrue),
+      ),
     );
     await link.session;
     expect(
       link.sessionError,
-      isA<TransferFailure>().having((f) => f.message, 'message', contains('Not enough storage')),
+      isA<TransferFailure>()
+          .having((f) => f.reason, 'reason', FailureReason.noSpace)
+          .having((f) => f.remote, 'remote', isFalse)
+          .having((f) => f.needed, 'needed', 2 * _record),
     );
   });
 

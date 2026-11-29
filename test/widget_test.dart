@@ -1,9 +1,13 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_transfer/core/constants/app_constants.dart';
 import 'package:offline_transfer/core/utils/app_utils.dart';
+import 'package:offline_transfer/l10n/l10n.dart';
+import 'package:offline_transfer/l10n/locale_controller.dart';
+import 'package:offline_transfer/models/transfer_item.dart';
 import 'package:offline_transfer/models/pairing_info.dart';
 import 'package:offline_transfer/models/protocol.dart';
 import 'package:offline_transfer/services/encryption_service.dart';
@@ -21,9 +25,75 @@ void main() {
       expect(a, isNot(equals(b)));
     });
 
-    test('key encoding round-trips', () {
-      final key = enc.generateKey();
-      expect(enc.decodeKey(enc.encodeKey(key)), equals(key));
+  });
+
+  group('Localization', () {
+    final en = lookupAppLocalizations(const Locale('en'));
+    final uz = lookupAppLocalizations(const Locale('uz'));
+    final ru = lookupAppLocalizations(const Locale('ru'));
+
+    test('the app speaks Uzbek, Russian and English', () {
+      expect(
+        AppLocalizations.supportedLocales.map((l) => l.languageCode).toSet(),
+        {'uz', 'ru', 'en'},
+      );
+      expect(uz.send, 'Yuborish');
+      expect(ru.send, 'Отправить');
+      expect(en.send, 'Send');
+    });
+
+    test('Russian plurals agree with the number', () {
+      expect(ru.fileCount(1), '1 файл');
+      expect(ru.fileCount(3), '3 файла');
+      expect(ru.fileCount(5), '5 файлов');
+      expect(ru.fileCount(21), '21 файл');
+      expect(ru.receivedFiles(12), 'Получено 12 файлов');
+      expect(uz.fileCount(5), '5 ta fayl');
+      expect(en.fileCount(1), '1 file');
+      expect(en.fileCount(2), '2 files');
+    });
+
+    test('units and durations follow the language', () {
+      expect(en.bytes(1536), '1.5 KB');
+      expect(ru.bytes(1536), '1,5 КБ');
+      expect(uz.bytes(3 * 1024 * 1024 * 1024), '3,00 GB');
+      expect(ru.speedOf(18.4 * 1024 * 1024), '18,4 МБ/с');
+      expect(uz.durationOf(185), '3 daq 05 s');
+      expect(ru.durationOf(4320), '1 ч 12 мин');
+    });
+
+    test('every failure reason has text in every language', () {
+      for (final l in [en, uz, ru]) {
+        for (final reason in FailureReason.values) {
+          final text = l.failure(TransferFailure(reason, needed: 10, available: 5, detail: 'x'));
+          expect(text.trim(), isNotEmpty, reason: '${l.localeName} ${reason.name}');
+        }
+        for (final status in TransferStatus.values) {
+          expect(l.statusLabel(status), isNotEmpty);
+        }
+      }
+      expect(
+        ru.failure(const TransferFailure(FailureReason.noSpace, needed: 2048, available: 1024)),
+        'Недостаточно памяти. Нужно 2,0 КБ, свободно 1,0 КБ.',
+      );
+      expect(
+        uz.failure(const TransferFailure(FailureReason.noSpace, remote: true)),
+        uz.failNoSpaceRemote,
+      );
+    });
+
+    test('the credit keeps the author name in every language', () {
+      for (final l in [en, uz, ru]) {
+        expect(l.createdBy('Latipov'), contains('Latipov'));
+      }
+      expect(uz.createdBy('Latipov'), 'Latipov tomonidan yaratilgan');
+    });
+
+    test('device languages resolve to a supported one', () {
+      expect(LocaleController.resolve(const [Locale('ru', 'RU')]), const Locale('ru'));
+      expect(LocaleController.resolve(const [Locale('de'), Locale('uz')]), const Locale('uz'));
+      expect(LocaleController.resolve(const [Locale('fr')]), const Locale('en'));
+      expect(LocaleController.resolve(null), const Locale('en'));
     });
   });
 

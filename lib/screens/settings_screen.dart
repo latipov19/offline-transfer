@@ -3,10 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart' show openAppSettings;
 
 import '../core/constants/app_constants.dart';
+import '../l10n/l10n.dart';
+import '../l10n/locale_controller.dart';
 import '../services/storage_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/glass.dart';
+import 'home_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -62,7 +65,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
     showGlassToast(
       context,
-      'Device name updated',
+      context.l10n.deviceNameUpdated,
       icon: CupertinoIcons.checkmark_circle_fill,
       color: context.palette.success,
     );
@@ -71,12 +74,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.palette;
+    final l = context.l10n;
     return GlassPage(
-      title: 'Settings',
+      title: l.settings,
       children: [
         GlassSection(
-          header: 'This device',
-          footer: 'Senders and receivers see this name while pairing.',
+          header: l.thisDevice,
+          footer: l.deviceNameFooter,
           dividerIndent: 60,
           children: [
             if (_editing)
@@ -92,23 +96,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         textInputAction: TextInputAction.done,
                         onSubmitted: (_) => _saveName(),
                         style: AppText.body.copyWith(color: c.label),
-                        decoration: const InputDecoration(
-                          hintText: 'Device name',
-                          counterText: '',
-                        ),
+                        decoration: InputDecoration(hintText: l.deviceName, counterText: ''),
                       ),
                     ),
                     const SizedBox(width: 6),
                     GlassIconButton(
                       icon: CupertinoIcons.xmark,
-                      tooltip: 'Cancel editing',
+                      tooltip: l.cancelEditing,
                       size: 40,
                       onPressed: () => setState(() => _editing = false),
                     ),
                     const SizedBox(width: 6),
                     GlassIconButton(
                       icon: CupertinoIcons.checkmark_alt,
-                      tooltip: 'Save device name',
+                      tooltip: l.saveDeviceName,
                       size: 40,
                       color: c.accent,
                       onPressed: _saveName,
@@ -120,10 +121,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               GlassRow(
                 leading: IconTile(icon: CupertinoIcons.device_phone_portrait, color: c.accent),
                 title: _deviceName,
-                subtitle: 'Device name',
+                subtitle: l.deviceName,
                 trailing: GlassIconButton(
                   icon: CupertinoIcons.pencil,
-                  tooltip: 'Edit device name',
+                  tooltip: l.editDeviceName,
                   size: 36,
                   onPressed: _startEditing,
                 ),
@@ -131,23 +132,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
         const SizedBox(height: 26),
+        const _LanguageSection(),
+        const SizedBox(height: 26),
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
           child: Text(
-            'Appearance',
-            style: AppText.footnote.copyWith(
-              color: c.secondaryLabel,
-              fontWeight: FontWeight.w600,
-            ),
+            l.appearance,
+            style: AppText.footnote.copyWith(color: c.secondaryLabel, fontWeight: FontWeight.w600),
           ),
         ),
         ValueListenableBuilder<ThemeMode>(
           valueListenable: ThemeController.instance,
           builder: (context, mode, _) => GlassSegmented<ThemeMode>(
-            segments: const [
-              (ThemeMode.system, 'System', CupertinoIcons.circle_lefthalf_fill),
-              (ThemeMode.light, 'Light', CupertinoIcons.sun_max_fill),
-              (ThemeMode.dark, 'Dark', CupertinoIcons.moon_fill),
+            segments: [
+              (ThemeMode.system, l.themeSystem, CupertinoIcons.circle_lefthalf_fill),
+              (ThemeMode.light, l.themeLight, CupertinoIcons.sun_max_fill),
+              (ThemeMode.dark, l.themeDark, CupertinoIcons.moon_fill),
             ],
             value: mode,
             onChanged: ThemeController.instance.set,
@@ -155,18 +155,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 26),
         GlassSection(
-          header: 'Transfers',
+          header: l.transfers,
           dividerIndent: 60,
           children: [
             GlassRow(
               leading: IconTile(icon: CupertinoIcons.folder_fill, color: c.brand[1]),
-              title: 'Saved to',
+              title: l.savedToLabel,
               subtitle: 'Download/${AppConstants.receivedFolder}',
             ),
             GlassRow(
               leading: IconTile(icon: CupertinoIcons.hand_raised_fill, color: c.brand[0]),
-              title: 'Permissions',
-              subtitle: 'Bluetooth, Wi-Fi, camera',
+              title: l.permissions,
+              subtitle: l.permissionsSubtitle,
               chevron: true,
               onTap: openAppSettings,
             ),
@@ -174,17 +174,101 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 26),
         GlassSection(
-          header: 'About',
-          children: const [
-            _AboutRow('Version', AppConstants.appVersion),
-            _AboutRow('Protocol', 'v${AppConstants.protocolVersion}'),
-            _AboutRow('Encryption', 'AES-256-GCM'),
-            _AboutRow('Integrity', 'SHA-256 per file'),
-            _AboutRow('Transport', 'Wi-Fi Direct · Bluetooth'),
-            _AboutRow('Internet', 'Not required'),
+          header: l.about,
+          children: [
+            _AboutRow(l.version, AppConstants.appVersion),
+            _AboutRow(l.protocol, 'v${AppConstants.protocolVersion}'),
+            _AboutRow(l.encryption, 'AES-256-GCM'),
+            _AboutRow(l.integrity, l.integrityValue),
+            _AboutRow(l.transport, 'Wi-Fi Direct · Bluetooth'),
+            _AboutRow(l.internet, l.notRequired),
+            _AboutRow(l.developer, CreditLine.author),
           ],
         ),
+        const CreditLine(),
       ],
+    );
+  }
+}
+
+class _LanguageSection extends StatelessWidget {
+  const _LanguageSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    final l = context.l10n;
+    final controller = LocaleController.instance;
+    return ValueListenableBuilder<Locale?>(
+      valueListenable: controller,
+      builder: (context, selected, _) {
+        final system = LocaleController.resolve(
+          WidgetsBinding.instance.platformDispatcher.locales,
+        );
+        Widget check(bool on) => AnimatedOpacity(
+          opacity: on ? 1 : 0,
+          duration: const Duration(milliseconds: 180),
+          child: Icon(CupertinoIcons.checkmark_alt, color: c.accent, size: 22),
+        );
+        return GlassSection(
+          header: l.language,
+          dividerIndent: 60,
+          children: [
+            GlassRow(
+              leading: IconTile(icon: CupertinoIcons.globe, color: c.brand[1]),
+              title: l.languageSystem,
+              subtitle: l.languageCurrent(languageNames[system.languageCode]!),
+              trailing: check(selected == null),
+              onTap: () => controller.set(null),
+            ),
+            for (final code in LocaleController.supported)
+              GlassRow(
+                leading: _LanguageBadge(code: code),
+                title: languageNames[code]!,
+                trailing: check(selected?.languageCode == code),
+                onTap: () => controller.set(Locale(code)),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _LanguageBadge extends StatelessWidget {
+  const _LanguageBadge({required this.code});
+
+  final String code;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = switch (code) {
+      'uz' => const Color(0xFF1EB980),
+      'ru' => const Color(0xFF3D7BFF),
+      _ => const Color(0xFF8A5CFF),
+    };
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color.lerp(color, Colors.white, 0.18)!, color],
+        ),
+        shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(9)),
+      ),
+      child: SizedBox.square(
+        dimension: 30,
+        child: Center(
+          child: Text(
+            code.toUpperCase(),
+            style: AppText.caption.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -203,9 +287,7 @@ class _AboutRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Text(label, style: AppText.body.copyWith(color: c.label)),
-          ),
+          Expanded(child: Text(label, style: AppText.body.copyWith(color: c.label))),
           const SizedBox(width: 12),
           Flexible(
             child: Text(

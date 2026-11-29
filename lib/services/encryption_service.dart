@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -24,8 +23,4 @@ class EncryptionService {
     }
     return key;
   }
-
-  String encodeKey(Uint8List keyBytes) => base64Url.encode(keyBytes);
-
-  Uint8List decodeKey(String encoded) => base64Url.decode(encoded);
 }

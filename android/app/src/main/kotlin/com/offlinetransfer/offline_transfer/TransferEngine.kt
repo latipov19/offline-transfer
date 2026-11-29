@@ -101,10 +101,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                     sends[call.require<String>("transferId")]?.cancel()
                     result.success(null)
                 }
-                "armReceive" -> {
-                    armReceive(call)
-                    result.success(null)
-                }
+                "armReceive" -> armReceive(call, result)
                 "cancelReceive" -> {
                     val transferId = call.require<String>("transferId")
                     synchronized(lock) { receive?.takeIf { it.transferId == transferId } }?.cancel()
@@ -203,7 +200,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                 lastNotification = now
                 TransferForegroundService.publishProgress(
                     context,
-                    if (direction == "send") "Sending files" else "Receiving files",
+                    direction == "send",
                     bytes,
                     total,
                 )
@@ -306,13 +303,25 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
 
     // ── Receiving ───────────────────────────────────────────────────────────
 
-    private fun armReceive(call: MethodCall) {
+    private fun armReceive(call: MethodCall, result: MethodChannel.Result) {
+        val partPath = call.require<String>("partPath")
+        val offset = call.long("offset")
+        val size = call.long("size")
+        // Refuse before the sender is told to start, so no data moves at all.
+        val folder = File(partPath).parentFile
+        folder?.mkdirs()
+        val needed = size - offset
+        val free = folder?.usableSpace ?: Long.MAX_VALUE
+        if (needed > 0 && free < needed + SPACE_MARGIN) {
+            result.error("NO_SPACE", "Not enough storage space", mapOf("needed" to needed, "available" to free))
+            return
+        }
         val job = ReceiveJob(
             transferId = call.require("transferId"),
             key = call.require("key"),
-            partPath = call.require("partPath"),
-            offset = call.long("offset"),
-            size = call.long("size"),
+            partPath = partPath,
+            offset = offset,
+            size = size,
         )
         synchronized(lock) {
             receive?.cancel()
@@ -323,6 +332,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
             }
         }
         io.execute(job::run)
+        result.success(null)
     }
 
     private fun claimStream(payload: Payload) {

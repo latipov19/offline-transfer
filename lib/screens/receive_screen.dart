@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
+import '../l10n/l10n.dart';
 import '../models/pairing_info.dart';
 import '../services/nearby_service.dart';
 import '../services/storage_service.dart';
@@ -19,7 +20,9 @@ class ReceiveScreen extends StatefulWidget {
 
 class _ReceiveScreenState extends State<ReceiveScreen> {
   String _qrData = '';
-  String _status = 'Preparing a secure code…';
+
+  /// Resolved against the current language at build time.
+  String Function(AppLocalizations l) _status = (l) => l.preparingCode;
   String? _deviceName;
   bool _connected = false;
   bool _navigated = false;
@@ -40,6 +43,10 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     super.dispose();
   }
 
+  void _setStatus(String Function(AppLocalizations l) status) {
+    if (mounted) setState(() => _status = status);
+  }
+
   Future<void> _start() async {
     try {
       final deviceId = await StorageService.instance.getDeviceId();
@@ -55,7 +62,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
       setState(() {
         _qrData = pairing.toQrString();
         _deviceName = deviceName;
-        _status = 'Starting…';
+        _status = (l) => l.starting;
       });
 
       await _connectionSub?.cancel();
@@ -65,7 +72,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
         sessionId: sessionId,
         onConnectionRequest: _onConnectionRequest,
       );
-      if (mounted) setState(() => _status = 'Waiting for the sender to scan…');
+      _setStatus((l) => l.waitingScan);
 
       // Codes expire after 5 minutes; rotate a little earlier.
       _refreshTimer?.cancel();
@@ -73,11 +80,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
         if (mounted && !_connected) _refresh();
       });
     } catch (e) {
-      if (mounted) {
-        setState(
-          () => _status = 'Could not start. Make sure Bluetooth and Wi-Fi are on, then refresh.',
-        );
-      }
+      _setStatus((l) => l.startFailed);
     }
   }
 
@@ -85,7 +88,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     if (!mounted || _connected) return;
     setState(() {
       _qrData = '';
-      _status = 'Refreshing code…';
+      _status = (l) => l.refreshingCode;
     });
     _refreshTimer?.cancel();
     await _connectionSub?.cancel();
@@ -95,7 +98,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
 
   void _onConnectionRequest(String endpointId, String endpointName) {
     NearbyService.instance.acceptConnection(endpointId: endpointId);
-    if (mounted) setState(() => _status = 'Pairing securely…');
+    _setStatus((l) => l.pairingSecurely);
   }
 
   void _onConnected(String endpointId) {
@@ -108,10 +111,10 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     NearbyService.instance.stopAdvertising();
     Navigator.of(context).pushReplacement(
       CupertinoPageRoute<void>(
-        builder: (_) => TransferScreen(
+        builder: (context) => TransferScreen(
           isReceiver: true,
           sessionKey: NearbyService.instance.sessionKey!,
-          peerName: NearbyService.instance.connectedDeviceName ?? 'Sender',
+          peerName: NearbyService.instance.connectedDeviceName ?? context.l10n.senderName,
         ),
       ),
     );
@@ -120,7 +123,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
   @override
   Widget build(BuildContext context) => ReceivePanel(
     qrData: _qrData,
-    status: _status,
+    status: _status(context.l10n),
     deviceName: _deviceName,
     connected: _connected,
     onRefresh: _refresh,

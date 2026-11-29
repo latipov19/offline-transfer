@@ -15,6 +15,7 @@ class AppConstants {
   // Settings keys
   static const String keyDeviceName = 'device_name';
   static const String keyThemeMode = 'theme_mode';
+  static const String keyLanguage = 'language';
 
   // Transfer
   /// Plaintext bytes per sealed record; resume points are record boundaries.

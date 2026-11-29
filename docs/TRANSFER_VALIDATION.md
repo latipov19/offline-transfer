@@ -34,7 +34,8 @@ instructions, so the radio link is the limit, not the CPU.
   sender re-hashes the prefix so the final SHA-256 covers the whole file.
 - A file is only reported as delivered after the receiver's SHA-256 matches the
   sender's and the file was renamed into place. A mismatch discards the partial.
-- Free space is checked before any data moves.
+- Free space is checked synchronously before the receiver asks for data, so a
+  full phone refuses the file before a single byte moves; the sender is told why.
 - Stalls (no progress for 45 s outside a pause) fail instead of hanging.
 - A foreground service holds a wake lock and a high-performance Wi-Fi lock and
   shows live progress in the notification.

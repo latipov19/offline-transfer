@@ -39,7 +39,6 @@ class NearbyService {
   String? _connectedEndpointId;
   String? _acceptedEndpointId;
   String? _connectedDeviceName;
-  String? _sessionId;
   Uint8List? _sessionKey;
 
   String? get connectedEndpointId => _connectedEndpointId;
@@ -47,7 +46,6 @@ class NearbyService {
 
   // ── Streams ────────────────────────────────────────────────────────────
   static const int _maxBuffered = 256;
-  final _stateController = StreamController<ConnectionState>.broadcast();
   final List<Uint8List> _payloadBuffer = [];
   late final StreamController<Uint8List> _payloadController =
       StreamController<Uint8List>.broadcast(onListen: _flushBuffer);
@@ -55,7 +53,6 @@ class NearbyService {
   final _disconnectionController = StreamController<String>.broadcast();
   StreamSubscription<EngineEvent>? _engineSubscription;
 
-  Stream<ConnectionState> get stateStream => _stateController.stream;
   Stream<Uint8List> get payloadStream => _payloadController.stream;
   Stream<String> get connectionStream => _connectionController.stream;
   Stream<String> get disconnectionStream => _disconnectionController.stream;
@@ -255,19 +252,6 @@ class NearbyService {
 
   // ── Disconnect ─────────────────────────────────────────────────────────
 
-  Future<void> disconnect() async {
-    final endpointId = _connectedEndpointId;
-    if (endpointId != null) {
-      try {
-        await _nearby.disconnectFromEndpoint(endpointId);
-      } catch (_) {}
-    }
-    _connectedEndpointId = null;
-    _acceptedEndpointId = null;
-    _payloadBuffer.clear();
-    _updateState(ConnectionState.idle);
-  }
-
   Future<void> stopAll() async {
     await _engine.reset();
     try {
@@ -284,21 +268,16 @@ class NearbyService {
   // ── Session ────────────────────────────────────────────────────────────
 
   void setSession({required String sessionId, required Uint8List sessionKey}) {
-    _sessionId = sessionId;
     _sessionKey = sessionKey;
     _payloadBuffer.clear();
   }
 
-  void clearPayloadBuffer() => _payloadBuffer.clear();
-
-  String? get sessionId => _sessionId;
   Uint8List? get sessionKey => _sessionKey;
 
   // ── Helpers ────────────────────────────────────────────────────────────
 
   void _updateState(ConnectionState newState) {
     _state = newState;
-    _addIfOpen(_stateController, newState);
   }
 
   void _addIfOpen<T>(StreamController<T> controller, T value) {
@@ -310,7 +289,6 @@ class NearbyService {
   void dispose() {
     _engineSubscription?.cancel();
     _engineSubscription = null;
-    _stateController.close();
     _payloadController.close();
     _connectionController.close();
     _disconnectionController.close();

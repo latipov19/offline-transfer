@@ -22,10 +22,10 @@ class TransferForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "File transfers", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL, labels.channel, NotificationManager.IMPORTANCE_LOW),
             )
         }
-        startForeground(NOTIFICATION_ID, buildNotification(this, "Preparing transfer", null))
+        startForeground(NOTIFICATION_ID, buildNotification(this, labels.preparing, null))
         running = true
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:transfer").apply {
@@ -66,9 +66,34 @@ class TransferForegroundService : Service() {
 
         @Volatile private var running = false
 
-        fun publishProgress(context: Context, title: String, done: Long, total: Long) {
+        /** Notification text in the app's language (it may differ from the system's). */
+        data class Labels(
+            val preparing: String = "Preparing transfer",
+            val sending: String = "Sending files",
+            val receiving: String = "Receiving files",
+            val progress: String = "{p}% complete",
+            val channel: String = "File transfers",
+        )
+
+        @Volatile var labels = Labels()
+            private set
+
+        fun applyLabels(values: Map<*, *>) {
+            val defaults = Labels()
+            fun text(key: String, fallback: String) = (values[key] as? String)?.takeIf { it.isNotBlank() } ?: fallback
+            labels = Labels(
+                preparing = text("preparing", defaults.preparing),
+                sending = text("sending", defaults.sending),
+                receiving = text("receiving", defaults.receiving),
+                progress = text("progress", defaults.progress),
+                channel = text("channel", defaults.channel),
+            )
+        }
+
+        fun publishProgress(context: Context, sending: Boolean, done: Long, total: Long) {
             if (!running) return
             val percent = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 100
+            val title = if (sending) labels.sending else labels.receiving
             runCatching {
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 manager.notify(NOTIFICATION_ID, buildNotification(context, title, percent))
@@ -92,7 +117,7 @@ class TransferForegroundService : Service() {
             return builder
                 .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentTitle(title)
-                .setContentText(if (percent == null) "Offline Transfer" else "$percent% complete")
+                .setContentText(if (percent == null) "Offline Transfer" else labels.progress.replace("{p}", percent.toString()))
                 .setProgress(100, percent ?: 0, percent == null)
                 .setContentIntent(openApp)
                 .setOnlyAlertOnce(true)

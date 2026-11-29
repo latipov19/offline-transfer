@@ -511,7 +511,7 @@ class _GlassPageState extends State<GlassPage> {
         (canPop
             ? GlassIconButton(
                 icon: CupertinoIcons.chevron_back,
-                tooltip: 'Back',
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
                 onPressed: () => Navigator.maybePop(context),
               )
             : null);
@@ -1241,33 +1241,43 @@ class PageContent extends StatelessWidget {
 
 /// The app icon, used as the brand mark.
 class AppLogo extends StatelessWidget {
-  const AppLogo({super.key, this.size = 44});
+  const AppLogo({super.key, this.size = 44, this.heroTag});
 
   final double size;
 
+  /// When set, the logo flies between screens (intro → home header).
+  final Object? heroTag;
+
   @override
   Widget build(BuildContext context) {
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    return DecoratedBox(
-      decoration: ShapeDecoration(
-        shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(size * 0.24)),
-        shadows: [
-          BoxShadow(
-            color: context.palette.brand[1].withValues(alpha: 0.35),
-            blurRadius: size * 0.35,
-            offset: Offset(0, size * 0.12),
+    final logo = LayoutBuilder(
+      builder: (context, constraints) {
+        // During a Hero flight the box is resized; follow it.
+        final side = constraints.hasBoundedWidth ? constraints.maxWidth : size;
+        return DecoratedBox(
+          decoration: ShapeDecoration(
+            shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(side * 0.24)),
+            shadows: [
+              BoxShadow(
+                color: context.palette.brand[1].withValues(alpha: 0.35),
+                blurRadius: side * 0.35,
+                offset: Offset(0, side * 0.12),
+              ),
+            ],
           ),
-        ],
-      ),
-      child: Image.asset(
-        'assets/images/app_logo.png',
-        width: size,
-        height: size,
-        cacheWidth: (size * dpr).round(),
-        filterQuality: FilterQuality.medium,
-        semanticLabel: 'Offline Transfer',
-      ),
+          // Decoded once at full resolution so it stays crisp at every size.
+          child: Image.asset(
+            'assets/images/app_logo.png',
+            width: side,
+            height: side,
+            filterQuality: FilterQuality.medium,
+            semanticLabel: 'Offline Transfer',
+          ),
+        );
+      },
     );
+    final sized = SizedBox.square(dimension: size, child: logo);
+    return heroTag == null ? sized : Hero(tag: heroTag!, child: sized);
   }
 }
 
@@ -1297,7 +1307,7 @@ Future<T?> showGlassDialog<T>({
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Dismiss',
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: Colors.black.withValues(alpha: 0.3),
     transitionDuration: const Duration(milliseconds: 220),
     pageBuilder: (dialogContext, _, _) => _GlassAlert<T>(

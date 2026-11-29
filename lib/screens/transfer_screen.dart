@@ -5,7 +5,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:open_file/open_file.dart';
 
 import '../core/constants/app_constants.dart';
-import '../core/utils/app_utils.dart';
+import '../l10n/l10n.dart';
 import '../models/protocol.dart';
 import '../models/transfer_item.dart';
 import '../repositories/transfer_repository.dart';
@@ -50,6 +50,9 @@ class _Delivered {
   final String? path;
 }
 
+/// Text resolved against the current language when shown.
+typedef _Text = String Function(AppLocalizations l);
+
 class _TransferScreenState extends State<TransferScreen> {
   final _service = TransferService.instance;
   final _repository = TransferRepository.instance;
@@ -65,7 +68,7 @@ class _TransferScreenState extends State<TransferScreen> {
       widget.isReceiver ? 0 : widget.files.fold<int>(0, (sum, file) => sum + file.size);
   int _doneBytes = 0;
   final List<_Delivered> _delivered = [];
-  String? _error;
+  _Text? _error;
   int? _savedBytes;
   bool _paused = false;
   bool _wifiOff = false;
@@ -90,7 +93,10 @@ class _TransferScreenState extends State<TransferScreen> {
     NativeFiles.isWifiEnabled().then((enabled) {
       if (mounted && !enabled) setState(() => _wifiOff = true);
     });
-    unawaited(_run());
+    // Starts after the first frame so the notification can use the app language.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_run());
+    });
   }
 
   @override
@@ -110,8 +116,19 @@ class _TransferScreenState extends State<TransferScreen> {
   }
 
   Future<void> _run() async {
+    final l = context.l10n;
     // The foreground service keeps radios awake; a refusal must not stop the transfer.
-    await _quietly(BackgroundTransferService.start);
+    await _quietly(
+      () => BackgroundTransferService.start(
+        labels: {
+          'preparing': l.notifPreparing,
+          'sending': l.notifSending,
+          'receiving': l.notifReceiving,
+          'progress': l.notifProgress('{p}'),
+          'channel': l.notifChannel,
+        },
+      ),
+    );
     try {
       if (widget.isReceiver) {
         await _receive();
@@ -175,9 +192,9 @@ class _TransferScreenState extends State<TransferScreen> {
     } on TransferCancelled {
       _onStopped();
     } on TransferFailure catch (failure) {
-      _fail(failure.message, failure.savedBytes);
-    } catch (error) {
-      _fail(_disconnected ? 'The connection was lost' : 'The transfer failed: $error', null);
+      _fail((l) => l.failure(failure), failure.savedBytes);
+    } catch (_) {
+      _fail((l) => _disconnected ? l.failConnectionLost : l.failGeneric, null);
     }
   }
 
@@ -239,9 +256,11 @@ class _TransferScreenState extends State<TransferScreen> {
     } on TransferCancelled {
       if (_phase != _Phase.completed) _onStopped();
     } on TransferFailure catch (failure) {
-      if (_phase != _Phase.completed) _fail(failure.message, failure.savedBytes);
-    } catch (error) {
-      if (_phase != _Phase.completed) _fail('The transfer failed: $error', null);
+      if (_phase != _Phase.completed) {
+        _fail((l) => l.failure(failure), failure.savedBytes);
+      }
+    } catch (_) {
+      if (_phase != _Phase.completed) _fail((l) => l.failGeneric, null);
     }
   }
 
@@ -297,12 +316,7 @@ class _TransferScreenState extends State<TransferScreen> {
 
   void _onStopped() {
     if (_userCancelled) return; // the screen is closing
-    _fail(
-      _disconnected
-          ? 'The connection was lost. Keep the phones close and send again; it continues where it stopped.'
-          : 'The other device cancelled the transfer.',
-      null,
-    );
+    _fail((l) => _disconnected ? l.connectionLostResume : l.peerCancelled, null);
   }
 
   void _complete() {
@@ -313,7 +327,7 @@ class _TransferScreenState extends State<TransferScreen> {
     });
   }
 
-  void _fail(String message, int? savedBytes) {
+  void _fail(_Text message, int? savedBytes) {
     if (!mounted || _phase == _Phase.completed) return;
     setState(() {
       _phase = _Phase.failed;
@@ -333,13 +347,14 @@ class _TransferScreenState extends State<TransferScreen> {
   }
 
   Future<void> _confirmCancel() async {
+    final l = context.l10n;
     final stop = await showGlassDialog<bool>(
       context: context,
-      title: 'Stop the transfer?',
-      message: 'Data already received is kept, so sending again continues where it stopped.',
-      actions: const [
-        GlassDialogAction(label: 'Keep going', value: false, isDefault: true),
-        GlassDialogAction(label: 'Stop', value: true, isDestructive: true),
+      title: l.stopTitle,
+      message: l.stopMessage,
+      actions: [
+        GlassDialogAction(label: l.keepGoing, value: false, isDefault: true),
+        GlassDialogAction(label: l.stop, value: true, isDestructive: true),
       ],
     );
     if (stop != true || !mounted) return;
@@ -353,11 +368,10 @@ class _TransferScreenState extends State<TransferScreen> {
   Future<void> _open(ResultFile file) async {
     final result = await OpenFile.open(file.path!);
     if (!mounted || result.type == ResultType.done) return;
+    final l = context.l10n;
     showGlassToast(
       context,
-      result.type == ResultType.noAppToOpen
-          ? 'No app on this phone can open this file type'
-          : 'Could not open the file',
+      result.type == ResultType.noAppToOpen ? l.noAppToOpen : l.openFailed,
       icon: CupertinoIcons.exclamationmark_triangle_fill,
       color: context.palette.warning,
     );
@@ -379,37 +393,36 @@ class _TransferScreenState extends State<TransferScreen> {
   );
 
   Widget _buildTransferring() {
+    final l = context.l10n;
     final progress = _progress;
     final current = progress?.bytesTransferred ?? 0;
     final overallDone = _doneBytes + current;
-    final overall = _batchBytes > 0
-        ? overallDone / _batchBytes
-        : progress?.progressFraction ?? 0;
+    final overall = _batchBytes > 0 ? overallDone / _batchBytes : progress?.progressFraction ?? 0;
     final speed = progress?.speedBps ?? 0;
     final remaining = (_batchBytes > 0 ? _batchBytes - overallDone : 0).clamp(0, 1 << 62);
     final waiting = _phase == _Phase.waiting;
     final status = switch (progress?.status) {
-      _ when waiting => widget.isReceiver ? 'Waiting for files' : 'Connecting',
-      TransferProgressStatus.connecting || null => 'Preparing',
-      TransferProgressStatus.verifying => 'Verifying SHA-256',
-      _ => 'End-to-end encrypted',
+      _ when waiting => widget.isReceiver ? l.statusWaitingFiles : l.connecting,
+      TransferProgressStatus.connecting || null => l.statusPreparing,
+      TransferProgressStatus.verifying => l.statusVerifying,
+      _ => l.statusEncrypted,
     };
     return TransferPanel(
-      title: widget.isReceiver ? 'Receiving' : 'Sending',
+      title: widget.isReceiver ? l.receiving : l.sending,
       peerName: _peerName,
       outgoing: !widget.isReceiver,
       waiting: waiting,
       fileName: _currentName,
       fileLabel: progress == null
-          ? (waiting ? 'Waiting for the sender…' : 'Starting…')
-          : '${formatBytes(progress.bytesTransferred)} of ${formatBytes(progress.totalBytes)}',
+          ? (waiting ? l.waitingSender : l.starting)
+          : l.bytesOf(l.bytes(progress.bytesTransferred), l.bytes(progress.totalBytes)),
       fileFraction: progress?.progressFraction ?? 0,
       overallFraction: overall,
-      overallLabel: 'of ${formatBytes(_batchBytes > 0 ? _batchBytes : progress?.totalBytes ?? 0)}',
+      overallLabel: l.ofTotal(l.bytes(_batchBytes > 0 ? _batchBytes : progress?.totalBytes ?? 0)),
       status: status,
-      speed: formatSpeed(speed),
-      eta: _paused || speed < 1024 ? '—' : formatDuration(remaining / speed),
-      queueLabel: _fileCount > 1 ? '${_fileIndex + 1} of $_fileCount' : null,
+      speed: l.speedOf(speed),
+      eta: _paused || speed < 1024 ? '—' : l.durationOf(remaining / speed),
+      queueLabel: _fileCount > 1 ? l.queuePosition(_fileIndex + 1, _fileCount) : null,
       paused: _paused,
       wifiOff: _wifiOff,
       onPause: _togglePause,
@@ -417,57 +430,55 @@ class _TransferScreenState extends State<TransferScreen> {
     );
   }
 
-  List<(IconData, String)> _facts() {
+  List<(IconData, String)> _facts(AppLocalizations l) {
     final elapsed = (_finishedAt ?? DateTime.now()).difference(_startedAt);
     final seconds = elapsed.inMilliseconds / 1000;
     return [
-      (CupertinoIcons.square_stack_3d_up_fill, formatBytes(_doneBytes)),
-      (CupertinoIcons.timer, formatDuration(seconds)),
-      if (seconds > 0 && _doneBytes > 0)
-        (CupertinoIcons.speedometer, formatSpeed(_doneBytes / seconds)),
+      (CupertinoIcons.square_stack_3d_up_fill, l.bytes(_doneBytes)),
+      (CupertinoIcons.timer, l.durationOf(seconds)),
+      if (seconds > 0 && _doneBytes > 0) (CupertinoIcons.speedometer, l.speedOf(_doneBytes / seconds)),
     ];
   }
 
-  List<ResultFile> _results() => [
+  List<ResultFile> _results(AppLocalizations l) => [
     for (final file in _delivered)
-      ResultFile(name: file.name, size: formatBytes(file.size), path: file.path),
+      ResultFile(name: file.name, size: l.bytes(file.size), path: file.path),
   ];
 
-  String get _savedLocation {
+  String _savedLocation(AppLocalizations l) {
     final path = _delivered.map((file) => file.path).nonNulls.firstOrNull ?? '';
     return path.contains('/Download/')
         ? 'Download/${AppConstants.receivedFolder}'
-        : 'the app’s ${AppConstants.receivedFolder} folder';
+        : l.locationAppFolder;
   }
 
   Widget _buildCompleted() {
+    final l = context.l10n;
     final count = _delivered.length;
-    final noun = count == 1 ? 'file' : 'files';
     return TransferResultPanel(
       completed: true,
-      headline: widget.isReceiver ? 'Received $count $noun' : 'Sent $count $noun',
-      message: widget.isReceiver
-          ? 'Verified with SHA-256 and saved to $_savedLocation.'
-          : 'Delivered to $_peerName and verified with SHA-256.',
-      facts: _facts(),
-      files: _results(),
+      headline: widget.isReceiver ? l.receivedFiles(count) : l.sentFiles(count),
+      message: widget.isReceiver ? l.savedTo(_savedLocation(l)) : l.deliveredTo(_peerName),
+      facts: _facts(l),
+      files: _results(l),
       onOpen: widget.isReceiver ? _open : null,
       onDone: _goHome,
     );
   }
 
   Widget _buildFailed() {
+    final l = context.l10n;
     final saved = _savedBytes;
     return TransferResultPanel(
       completed: false,
-      headline: 'Transfer interrupted',
-      message: _error ?? 'The transfer stopped.',
+      headline: l.transferInterrupted,
+      message: _error?.call(l) ?? l.transferStopped,
       savedLabel: saved != null && saved > 0
-          ? '${formatBytes(saved)} is saved. Send the file again to continue from there.'
+          ? l.savedResume(l.bytes(saved))
           : widget.isReceiver
           ? null
-          : 'Resume any time from History; the receiver keeps what already arrived.',
-      files: _results(),
+          : l.resumeLater,
+      files: _results(l),
       onOpen: widget.isReceiver ? _open : null,
       onDone: _goHome,
     );

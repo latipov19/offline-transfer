@@ -5,10 +5,11 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'core/constants/app_constants.dart';
-import 'models/device_info_model.dart';
+import 'l10n/l10n.dart';
+import 'l10n/locale_controller.dart';
 import 'models/transfer_item.dart';
 import 'repositories/transfer_repository.dart';
-import 'screens/home_screen.dart';
+import 'screens/intro_screen.dart';
 import 'services/nearby_service.dart';
 import 'services/storage_service.dart';
 import 'theme/app_theme.dart';
@@ -33,7 +34,6 @@ Future<void> main() async {
   }
   if (!Hive.isAdapterRegistered(0)) Hive.registerAdapter(TransferStatusAdapter());
   if (!Hive.isAdapterRegistered(1)) Hive.registerAdapter(TransferItemAdapter());
-  if (!Hive.isAdapterRegistered(2)) Hive.registerAdapter(DeviceInfoModelAdapter());
 
   await Hive.openBox<TransferItem>(AppConstants.transferBox);
   await Hive.openBox<String>(AppConstants.settingsBox);
@@ -41,6 +41,7 @@ Future<void> main() async {
   await StorageService.instance.init();
   await TransferRepository.instance.init();
   ThemeController.instance.load();
+  LocaleController.instance.load();
 
   runApp(const OfflineTransferApp());
 }
@@ -60,14 +61,18 @@ class _OfflineTransferAppState extends State<OfflineTransferApp> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
-    valueListenable: ThemeController.instance,
-    builder: (context, mode, _) => MaterialApp(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([ThemeController.instance, LocaleController.instance]),
+    builder: (context, _) => MaterialApp(
       title: AppConstants.appName,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
-      themeMode: mode,
+      themeMode: ThemeController.instance.value,
+      locale: LocaleController.instance.value,
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localeListResolutionCallback: (preferred, _) => LocaleController.resolve(preferred),
       builder: (context, child) {
         final dark = Theme.of(context).brightness == Brightness.dark;
         return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -83,7 +88,7 @@ class _OfflineTransferAppState extends State<OfflineTransferApp> {
           child: child!,
         );
       },
-      home: const HomeScreen(),
+      home: const IntroScreen(),
     ),
   );
 }

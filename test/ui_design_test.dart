@@ -9,11 +9,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:offline_transfer/core/constants/app_constants.dart';
+import 'package:offline_transfer/l10n/l10n.dart';
+import 'package:offline_transfer/l10n/locale_controller.dart';
 import 'package:offline_transfer/main.dart';
 import 'package:offline_transfer/models/pairing_info.dart';
 import 'package:offline_transfer/models/transfer_item.dart';
 import 'package:offline_transfer/screens/history_screen.dart';
 import 'package:offline_transfer/screens/home_screen.dart';
+import 'package:offline_transfer/screens/intro_screen.dart';
 import 'package:offline_transfer/screens/send_screen.dart';
 import 'package:offline_transfer/screens/settings_screen.dart';
 import 'package:offline_transfer/services/storage_service.dart';
@@ -54,6 +57,8 @@ Future<void> _loadFonts() async {
   }
 }
 
+const _locales = [Locale('en'), Locale('uz'), Locale('ru')];
+
 void main() {
   late Directory directory;
   late Box<TransferItem> transfers;
@@ -93,6 +98,7 @@ void main() {
     double scale = 1,
     bool light = false,
     bool animations = false,
+    Locale locale = const Locale('en'),
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -101,6 +107,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: light ? AppTheme.lightTheme : AppTheme.darkTheme,
+        locale: locale,
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(scale),
@@ -144,82 +153,99 @@ void main() {
   ).toQrString();
 
   Widget transfer({VoidCallback? pause, VoidCallback? cancel, bool waiting = false}) =>
-      TransferPanel(
-        title: 'Sending',
-        peerName: 'Pixel 9 Pro with an exceptionally long device name',
-        outgoing: true,
-        waiting: waiting,
-        fileName: 'Summer memories and an exceptionally long video filename.mp4',
-        fileLabel: '428.0 MB of 1.20 GB',
-        fileFraction: 0.356,
-        overallFraction: 0.42,
-        overallLabel: 'of 3.40 GB',
-        status: 'End-to-end encrypted',
-        speed: '24.6 MB/s',
-        eta: '1m 04s',
-        queueLabel: '2 of 5',
-        paused: false,
-        wifiOff: true,
-        onPause: pause ?? () {},
-        onCancel: cancel ?? () {},
+      Builder(
+        builder: (context) {
+          final l = context.l10n;
+          return TransferPanel(
+            title: l.sending,
+            peerName: 'Pixel 9 Pro with an exceptionally long device name',
+            outgoing: true,
+            waiting: waiting,
+            fileName: 'Summer memories and an exceptionally long video filename.mp4',
+            fileLabel: l.bytesOf(l.bytes(448790528), l.bytes(1288490188)),
+            fileFraction: 0.356,
+            overallFraction: 0.42,
+            overallLabel: l.ofTotal(l.bytes(3650722201)),
+            status: l.statusEncrypted,
+            speed: l.speedOf(25794150),
+            eta: l.durationOf(64),
+            queueLabel: l.queuePosition(2, 5),
+            paused: false,
+            wifiOff: true,
+            onPause: pause ?? () {},
+            onCancel: cancel ?? () {},
+          );
+        },
       );
 
-  Widget completed() => TransferResultPanel(
-    completed: true,
-    headline: 'Received 3 files',
-    message: 'Verified with SHA-256 and saved to Download/OfflineTransfer.',
-    facts: const [
-      (CupertinoIcons.square_stack_3d_up_fill, '3.40 GB'),
-      (CupertinoIcons.timer, '2m 18s'),
-      (CupertinoIcons.speedometer, '25.2 MB/s'),
-    ],
-    files: const [
-      ResultFile(name: 'A very long received filename for a video.mp4', size: '2.1 GB', path: '/x'),
-      ResultFile(name: 'Photos.zip', size: '1.2 GB', path: '/y'),
-      ResultFile(name: 'notes.pdf', size: '4.2 MB', path: '/z'),
-    ],
-    onOpen: (_) {},
-    onDone: () {},
+  Widget completed() => Builder(
+    builder: (context) {
+      final l = context.l10n;
+      return TransferResultPanel(
+        completed: true,
+        headline: l.receivedFiles(3),
+        message: l.savedTo('Download/OfflineTransfer'),
+        facts: [
+          (CupertinoIcons.square_stack_3d_up_fill, l.bytes(3650722201)),
+          (CupertinoIcons.timer, l.durationOf(138)),
+          (CupertinoIcons.speedometer, l.speedOf(26424115)),
+        ],
+        files: [
+          ResultFile(
+            name: 'A very long received filename for a video.mp4',
+            size: l.bytes(2254857830),
+            path: '/x',
+          ),
+          ResultFile(name: 'Photos.zip', size: l.bytes(1288490188), path: '/y'),
+          ResultFile(name: 'notes.pdf', size: l.bytes(4404019), path: '/z'),
+        ],
+        onOpen: (_) {},
+        onDone: () {},
+      );
+    },
   );
 
-  Widget failed() => TransferResultPanel(
-    completed: false,
-    headline: 'Transfer interrupted',
-    message: 'The connection was lost. Keep the phones close and send again.',
-    savedLabel: '428.0 MB is saved. Send the file again to continue from there.',
-    onDone: () {},
+  Widget failed() => Builder(
+    builder: (context) {
+      final l = context.l10n;
+      return TransferResultPanel(
+        completed: false,
+        headline: l.transferInterrupted,
+        message: l.connectionLostResume,
+        savedLabel: l.savedResume(l.bytes(448790528)),
+        onDone: () {},
+      );
+    },
   );
 
-  final sizes = [
-    const Size(320, 568),
-    const Size(390, 844),
-    const Size(800, 600),
-    const Size(568, 320),
+  List<Widget> pages() => [
+    const HomeScreen(),
+    const SendScreen(),
+    const SettingsScreen(),
+    ReceivePanel(qrData: qr, status: 'Waiting for the sender to scan…', deviceName: 'Pixel 9 Pro'),
+    transfer(),
+    transfer(waiting: true),
+    completed(),
+    failed(),
+    const HistoryScreen(),
   ];
-  for (final size in sizes) {
-    for (final scale in [1.0, 1.5, 2.0]) {
-      testWidgets('Responsive screens $size scale $scale', (tester) async {
-        final pages = <Widget>[
-          const HomeScreen(),
-          const SendScreen(),
-          const SettingsScreen(),
-          ReceivePanel(qrData: qr, status: 'Waiting for the sender to scan…', deviceName: 'Pixel 9 Pro'),
-          transfer(),
-          transfer(waiting: true),
-          completed(),
-          failed(),
-          const HistoryScreen(),
-        ];
-        for (final page in pages) {
-          await show(tester, page, size: size, scale: scale);
-          final scrollable = find.byType(Scrollable);
-          if (scrollable.evaluate().isNotEmpty) {
-            await tester.drag(scrollable.first, const Offset(0, -1200));
-            await tester.pumpAndSettle();
-            expect(tester.takeException(), isNull, reason: page.runtimeType.toString());
+
+  const sizes = [Size(320, 568), Size(390, 844), Size(800, 600), Size(568, 320)];
+  for (final locale in _locales) {
+    for (final size in sizes) {
+      for (final scale in [1.0, 2.0]) {
+        testWidgets('Responsive ${locale.languageCode} $size scale $scale', (tester) async {
+          for (final page in pages()) {
+            await show(tester, page, size: size, scale: scale, locale: locale);
+            final scrollable = find.byType(Scrollable);
+            if (scrollable.evaluate().isNotEmpty) {
+              await tester.drag(scrollable.first, const Offset(0, -1600));
+              await tester.pumpAndSettle();
+              expect(tester.takeException(), isNull, reason: page.toString());
+            }
           }
-        }
-      });
+        });
+      }
     }
   }
 
@@ -229,10 +255,52 @@ void main() {
     expect(find.byType(BackdropFilter), findsNothing);
     await tester.pump(const Duration(seconds: 5));
     expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(find.text('Created by Latipov'), findsOneWidget);
     await tester.tap(find.text('Transfer history'));
     await tester.pumpAndSettle();
     expect(find.byType(HistoryScreen), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Intro plays once, then lands on home with the logo in the header', (tester) async {
+    await show(tester, const IntroScreen(), animations: true);
+    // pumpAndSettle in show() ran the whole sequence and the hero flight.
+    expect(find.byType(IntroScreen), findsNothing);
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.byType(Hero), findsOneWidget);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('Tapping the intro skips straight to home', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const IntroScreen(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(IntroScreen), findsOneWidget);
+    await tester.tapAt(const Offset(195, 700));
+    // Tickers start on the next frame, so pump a frame before each wait.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300)); // fast-forward finishes
+    await tester.pump(); // replacement route is built
+    await tester.pump(const Duration(milliseconds: 700)); // fade + hero flight
+    // ~1.3 s in total, well before the 2.1 s sequence would have ended.
+    expect(find.byType(HomeScreen), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byType(IntroScreen), findsNothing);
+  });
+
+  testWidgets('Intro is skipped when animations are disabled', (tester) async {
+    await show(tester, const IntroScreen());
+    expect(find.byType(HomeScreen), findsOneWidget);
   });
 
   testWidgets('Top bar blurs only once content scrolls underneath', (tester) async {
@@ -298,16 +366,22 @@ void main() {
     await tester.runAsync(() => StorageService.instance.setDeviceName('Pixel 9 Pro'));
   });
 
-  testWidgets('Appearance changes apply immediately', (tester) async {
+  Future<void> openSettingsFromApp(WidgetTester tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.runAsync(() => ThemeController.instance.set(ThemeMode.dark));
     await tester.pumpWidget(const OfflineTransferApp());
+    await tester.pumpAndSettle(); // intro → home
+    await tester.tap(find.byType(GlassIconButton).first);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsOneWidget);
+  }
+
+  testWidgets('Appearance changes apply immediately', (tester) async {
+    await tester.runAsync(() => ThemeController.instance.set(ThemeMode.dark));
+    await tester.runAsync(() => LocaleController.instance.set(const Locale('en')));
+    await openSettingsFromApp(tester);
     expect(Theme.of(tester.element(find.byType(SettingsScreen))).brightness, Brightness.dark);
     await tester.runAsync(() async {
       await tester.tap(find.text('Light'));
@@ -317,6 +391,34 @@ void main() {
     expect(ThemeController.instance.value, ThemeMode.light);
     expect(Theme.of(tester.element(find.byType(SettingsScreen))).brightness, Brightness.light);
     await tester.runAsync(() => ThemeController.instance.set(ThemeMode.system));
+    await tester.runAsync(() => LocaleController.instance.set(null));
+  });
+
+  testWidgets('Language changes apply immediately everywhere', (tester) async {
+    await tester.runAsync(() => LocaleController.instance.set(const Locale('en')));
+    await openSettingsFromApp(tester);
+    expect(find.text('Language'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Русский'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(LocaleController.instance.value, const Locale('ru'));
+    expect(find.text('Язык'), findsOneWidget);
+    expect(StorageService.instance.getSetting(AppConstants.keyLanguage), 'ru');
+
+    await tester.runAsync(() async {
+      await tester.tap(find.text('O‘zbekcha'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Til'), findsOneWidget);
+    // The screen underneath follows as well.
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Yuborish'), findsOneWidget);
+    await tester.runAsync(() => LocaleController.instance.set(null));
   });
 
   testWidgets('History fits every status on a small screen', (tester) async {
@@ -340,44 +442,79 @@ void main() {
         );
       }
     });
-    await show(tester, const HistoryScreen(), size: const Size(320, 568), scale: 2);
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, -2400));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    await show(tester, const HistoryScreen());
-    await snapshot(tester, 'history-dark');
+    for (final locale in _locales) {
+      await show(
+        tester,
+        const HistoryScreen(),
+        size: const Size(320, 568),
+        scale: 2,
+        locale: locale,
+      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -2400));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    await show(tester, const HistoryScreen(), locale: const Locale('ru'));
+    await snapshot(tester, 'history-ru');
     await tester.runAsync(() => transfers.clear());
   });
 
-  testWidgets('Screenshots render in both themes', (tester) async {
+  testWidgets('Screenshots render in every language and both themes', (tester) async {
     // Tests draw shadows unblurred by default; render them as on a device.
     debugDisableShadows = false;
     addTearDown(() => debugDisableShadows = true);
-    for (final light in [false, true]) {
-      final suffix = light ? 'light' : 'dark';
-      await show(tester, const HomeScreen(), light: light);
-      await snapshot(tester, 'home-$suffix');
+    for (final locale in _locales) {
+      final code = locale.languageCode;
+      for (final light in [false, true]) {
+        final suffix = '$code-${light ? 'light' : 'dark'}';
+        await show(tester, const HomeScreen(), light: light, locale: locale);
+        await snapshot(tester, 'home-$suffix');
+        await show(tester, transfer(), light: light, locale: locale);
+        await snapshot(tester, 'transfer-$suffix');
+      }
+      await show(tester, const SettingsScreen(), locale: locale);
+      await snapshot(tester, 'settings-$code');
+      await show(tester, completed(), locale: locale);
+      await snapshot(tester, 'complete-$code');
+      await show(tester, const SendScreen(), locale: locale);
+      await snapshot(tester, 'send-$code');
       await show(
         tester,
-        ReceivePanel(qrData: qr, status: 'Waiting for the sender to scan…', deviceName: 'Pixel 9 Pro'),
-        light: light,
+        ReceivePanel(qrData: qr, status: '…', deviceName: 'Pixel 9 Pro'),
+        locale: locale,
       );
-      await snapshot(tester, 'receive-$suffix');
-      await show(tester, transfer(), light: light);
-      await snapshot(tester, 'transfer-$suffix');
-      await show(tester, completed(), light: light);
-      await snapshot(tester, 'complete-$suffix');
-      await show(tester, const SettingsScreen(), light: light);
-      await snapshot(tester, 'settings-$suffix');
-      await show(tester, const SendScreen(), light: light);
-      await snapshot(tester, 'send-$suffix');
+      await snapshot(tester, 'receive-$code');
+      await show(tester, failed(), locale: locale);
+      await snapshot(tester, 'failed-$code');
     }
-    await show(tester, failed());
-    await snapshot(tester, 'failed-dark');
-    await show(tester, const HomeScreen(), size: const Size(320, 568));
-    await snapshot(tester, 'home-small');
-    await show(tester, const HomeScreen(), size: const Size(800, 600));
-    await snapshot(tester, 'home-tablet');
+    await show(tester, const HomeScreen(), size: const Size(320, 568), locale: const Locale('ru'));
+    await snapshot(tester, 'home-small-ru');
+    debugDisableShadows = true;
+  });
+
+  testWidgets('Intro frames for review', (tester) async {
+    debugDisableShadows = false;
+    addTearDown(() => debugDisableShadows = true);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        locale: const Locale('uz'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const RepaintBoundary(key: ValueKey('screenshot'), child: IntroScreen()),
+      ),
+    );
+    var elapsed = 0;
+    for (final ms in [250, 700, 1450, 1900]) {
+      await tester.pump(Duration(milliseconds: ms - elapsed));
+      elapsed = ms;
+      await snapshot(tester, 'intro-$ms');
+    }
+    await tester.pumpAndSettle();
     debugDisableShadows = true;
   });
 }
