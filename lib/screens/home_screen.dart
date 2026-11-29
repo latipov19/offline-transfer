@@ -1,7 +1,8 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:permission_handler/permission_handler.dart' show openAppSettings;
+import 'package:permission_handler/permission_handler.dart'
+    show openAppSettings;
 
 import '../core/constants/app_constants.dart';
 import '../core/permissions/permission_service.dart';
@@ -57,7 +58,8 @@ class _HomeScreenState extends State<HomeScreen> {
         case PermissionResult.granted:
           await Navigator.of(context).push(
             CupertinoPageRoute<void>(
-              builder: (_) => isSender ? const SendScreen() : const ReceiveScreen(),
+              builder: (_) =>
+                  isSender ? const SendScreen() : const ReceiveScreen(),
             ),
           );
       }
@@ -82,7 +84,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _open(Widget page) =>
-      Navigator.of(context).push(CupertinoPageRoute<void>(builder: (_) => page));
+      Navigator.of(context)
+          .push(CupertinoPageRoute<void>(builder: (_) => page));
 
   @override
   Widget build(BuildContext context) {
@@ -93,99 +96,158 @@ class _HomeScreenState extends State<HomeScreen> {
         child: SafeArea(
           bottom: false,
           child: PageContent(
-            child: ListView(
-              physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-              padding: EdgeInsets.fromLTRB(
-                20,
-                10,
-                20,
-                MediaQuery.paddingOf(context).bottom + 28,
+            child: CustomScrollView(
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
               ),
-              children: [
-                Row(
-                  children: [
-                    const AppLogo(size: 44),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                  sliver: SliverList.list(
+                    children: [
+                      Row(
                         children: [
-                          Text(
-                            AppConstants.appName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppText.headline.copyWith(color: c.label),
+                          const AppLogo(size: 44),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  AppConstants.appName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppText.headline.copyWith(
+                                    color: c.label,
+                                  ),
+                                ),
+                                Text(
+                                  'Ready · no internet needed',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppText.footnote.copyWith(
+                                    color: c.secondaryLabel,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                          Text(
-                            'Ready · no internet needed',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppText.footnote.copyWith(color: c.secondaryLabel),
+                          const SizedBox(width: 8),
+                          GlassIconButton(
+                            icon: CupertinoIcons.gear_alt_fill,
+                            tooltip: 'Settings',
+                            onPressed: () => _open(const SettingsScreen()),
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    GlassIconButton(
-                      icon: CupertinoIcons.gear_alt_fill,
-                      tooltip: 'Settings',
-                      onPressed: () => _open(const SettingsScreen()),
-                    ),
-                  ],
+                      const SizedBox(height: 34),
+                      Text(
+                        'Share anything.\nAt full speed.',
+                        style: AppText.largeTitle.copyWith(
+                          color: c.label,
+                          fontSize: 38,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Device to device over Wi-Fi Direct. Encrypted, verified, any size.',
+                        style: AppText.subhead.copyWith(
+                          color: c.secondaryLabel,
+                        ),
+                      ),
+                      const SizedBox(height: 28),
+                      _ActionCard(
+                        title: 'Send',
+                        subtitle: 'Pick files, then scan the receiver’s code',
+                        icon: CupertinoIcons.arrow_up,
+                        primary: true,
+                        onTap: () => _start(true),
+                      ),
+                      const SizedBox(height: 14),
+                      _ActionCard(
+                        title: 'Receive',
+                        subtitle: 'Show a code to the sending device',
+                        icon: CupertinoIcons.arrow_down,
+                        onTap: () => _start(false),
+                      ),
+                      const SizedBox(height: 30),
+                      _RecentTransfers(
+                        onOpenHistory: () => _open(const HistoryScreen()),
+                      ),
+                      const SizedBox(height: 26),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          StatusPill(
+                            label: 'AES-256-GCM',
+                            icon: CupertinoIcons.lock_fill,
+                            color: c.success,
+                          ),
+                          StatusPill(
+                            label: 'SHA-256 verified',
+                            icon: CupertinoIcons.checkmark_seal_fill,
+                            color: c.accent,
+                          ),
+                          StatusPill(
+                            label: 'Resumes after drops',
+                            icon: CupertinoIcons.arrow_clockwise,
+                            color: c.secondaryLabel,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 34),
-                Text(
-                  'Share anything.\nAt full speed.',
-                  style: AppText.largeTitle.copyWith(color: c.label, fontSize: 38),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  'Device to device over Wi-Fi Direct. Encrypted, verified, any size.',
-                  style: AppText.subhead.copyWith(color: c.secondaryLabel),
-                ),
-                const SizedBox(height: 28),
-                _ActionCard(
-                  title: 'Send',
-                  subtitle: 'Pick files, then scan the receiver’s code',
-                  icon: CupertinoIcons.arrow_up,
-                  primary: true,
-                  onTap: () => _start(true),
-                ),
-                const SizedBox(height: 14),
-                _ActionCard(
-                  title: 'Receive',
-                  subtitle: 'Show a code to the sending device',
-                  icon: CupertinoIcons.arrow_down,
-                  onTap: () => _start(false),
-                ),
-                const SizedBox(height: 30),
-                _RecentTransfers(onOpenHistory: () => _open(const HistoryScreen())),
-                const SizedBox(height: 26),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    StatusPill(
-                      label: 'AES-256-GCM',
-                      icon: CupertinoIcons.lock_fill,
-                      color: c.success,
-                    ),
-                    StatusPill(
-                      label: 'SHA-256 verified',
-                      icon: CupertinoIcons.checkmark_seal_fill,
-                      color: c.accent,
-                    ),
-                    StatusPill(
-                      label: 'Resumes after drops',
-                      icon: CupertinoIcons.arrow_clockwise,
-                      color: c.secondaryLabel,
-                    ),
-                  ],
+                // Fills leftover height so the credit sits at the bottom on tall
+                // screens and simply follows the content on short ones.
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: _Credit(),
+                  ),
                 ),
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Credit extends StatelessWidget {
+  const _Credit();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.palette;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        32,
+        20,
+        MediaQuery.paddingOf(context).bottom + 18,
+      ),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            const TextSpan(text: 'Created by '),
+            TextSpan(
+              text: 'Latipov',
+              style: TextStyle(
+                color: c.secondaryLabel,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        textAlign: TextAlign.center,
+        style: AppText.footnote.copyWith(
+          color: c.tertiaryLabel,
+          letterSpacing: 0.2,
         ),
       ),
     );
@@ -211,7 +273,9 @@ class _ActionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.palette;
     final foreground = primary ? Colors.white : c.label;
-    final secondary = primary ? Colors.white.withValues(alpha: 0.82) : c.secondaryLabel;
+    final secondary = primary
+        ? Colors.white.withValues(alpha: 0.82)
+        : c.secondaryLabel;
     return Glass(
       onTap: onTap,
       semanticLabel: title,
@@ -224,12 +288,18 @@ class _ActionCard extends StatelessWidget {
         children: [
           DecoratedBox(
             decoration: ShapeDecoration(
-              color: primary ? Colors.white.withValues(alpha: 0.22) : c.accent.withValues(alpha: 0.16),
+              color: primary
+                  ? Colors.white.withValues(alpha: 0.22)
+                  : c.accent.withValues(alpha: 0.16),
               shape: const CircleBorder(),
             ),
             child: SizedBox.square(
               dimension: 52,
-              child: Icon(icon, size: 26, color: primary ? Colors.white : c.accent),
+              child: Icon(
+                icon,
+                size: 26,
+                color: primary ? Colors.white : c.accent,
+              ),
             ),
           ),
           const SizedBox(width: 16),
@@ -239,7 +309,10 @@ class _ActionCard extends StatelessWidget {
               children: [
                 Text(title, style: AppText.title2.copyWith(color: foreground)),
                 const SizedBox(height: 3),
-                Text(subtitle, style: AppText.footnote.copyWith(color: secondary)),
+                Text(
+                  subtitle,
+                  style: AppText.footnote.copyWith(color: secondary),
+                ),
               ],
             ),
           ),
@@ -260,7 +333,8 @@ class _RecentTransfers extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.palette;
     return ValueListenableBuilder<Box<TransferItem>>(
-      valueListenable: Hive.box<TransferItem>(AppConstants.transferBox).listenable(),
+      valueListenable: Hive.box<TransferItem>(AppConstants.transferBox)
+          .listenable(),
       builder: (context, box, _) {
         final recent = box.values.toList()
           ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
@@ -278,7 +352,10 @@ class _RecentTransfers extends StatelessWidget {
                 onTap: onOpenHistory,
               ),
             GlassRow(
-              leading: IconTile(icon: CupertinoIcons.clock_fill, color: c.brand[0]),
+              leading: IconTile(
+                icon: CupertinoIcons.clock_fill,
+                color: c.brand[0],
+              ),
               title: 'Transfer history',
               subtitle: recent.isEmpty ? 'Nothing sent or received yet' : null,
               chevron: true,
