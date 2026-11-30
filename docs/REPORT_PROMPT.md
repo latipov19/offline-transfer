@@ -17,12 +17,13 @@ har bir raqam yonida **"O‘lchangan"**, **"Hisoblangan"** yoki **"Taxmin"** bel
    uzilishdan keyin davom ettirish (resume) va buzilgan yozuvni rad etishni ham tekshir. Natijani
    `adb logcat -s OTBENCH` dan ol. Debug APK'ni `am instrument` bilan ishga tushir (connectedAndroidTest
    ilovani o‘chirib yuboradi), oxirida release APK'ni qayta o‘rnat.
-2. Ikkinchi telefon ulangan bo‘lsa: ikki qurilma o‘rtasida haqiqiy uzatish (100 MB, 1 GB, 4 GB),
-   Wi-Fi yoqilgan va o‘chirilgan holatda MB/s, hamda yarmida uzib davom ettirish. Bo‘lmasa, bu bo‘limni
-   "Kutilmoqda" deb belgila.
+2. Ikki telefon: foydalanuvchi v1.2.0 da ikki telefon o‘rtasida uzatish ishlashini tasdiqlagan.
+   MB/s hali o‘lchanmagan — foydalanuvchidan fayl hajmi va ketgan vaqtni so‘ra (masalan "1 GB — 45 s"),
+   yoki ikkala telefon USB orqali ulangan bo‘lsa 100 MB / 1 GB / 4 GB ni Wi-Fi yoqilgan va o‘chirilgan
+   holatda o‘lcha. Ma’lumot bo‘lmasa, bu raqamlarni "Kutilmoqda" deb belgila.
 
 ## 1. Hisobot tuzilishi
-1. Muqova: ilova ikonkasi (`assets/images/app_logo.png`), nom, versiya 1.1.0, sana, "Muallif: Latipov".
+1. Muqova: ilova ikonkasi (`assets/images/app_logo.png`), nom, versiya 1.2.0 (build 3), sana, "Muallif: Latipov".
 2. Qisqa xulosa: nima qilindi va asosiy raqamlar (1 sahifa).
 3. Arxitektura diagrammasi: Flutter UI → Dart `TransferService` (boshqaruv protokoli, HMAC-SHA256)
    → Kotlin `TransferEngine` (Nearby STREAM payload) → `SecureStream` (AES-256-GCM, SHA-256, checkpoint).
@@ -56,12 +57,20 @@ har bir raqam yonida **"O‘lchangan"**, **"Hisoblangan"** yoki **"Taxmin"** bel
 10. UI: iOS uslubidagi glass dizayn, optimizatsiya qoidalari (statik aurora, soxta-shisha kartalar,
     blur faqat kerakli joyda), intro animatsiyasi, 3 til (o‘zbek, rus, ingliz), skrinshotlar:
     `build/report/shots/` (haqiqiy telefon) va `build/ui-preview/` (testlardan; yo‘q bo‘lsa `flutter test` bilan qayta yarat).
-11. Testlar: 71 ta Dart testi (protokol, tarjima, 3 tilda × 4 ekran o‘lchami UI), 12 ta Kotlin testi
-    (kodek). Haqiqiy telefonda tekshirilganlar (Galaxy A71, Android 13): o‘rnatish, intro, Nearby advertising
+11. Testlar: 74 ta Dart testi (protokol, avtomatik qayta urinish/resume, tarjima, 3 tilda × 4 ekran
+    o‘lchami UI), 12 ta Kotlin testi (kodek). Haqiqiy telefonda tekshirilganlar (Galaxy A71, Android 13): o‘rnatish, intro, Nearby advertising
     ishga tushdi, ruxsat oynasi, tizim fayl tanlagichi 300 MB faylni nusxalamasdan ~0,46 s da qaytardi,
     kamera ochildi, tilni jonli almashtirish.
-12. Cheklovlar va keyingi qadamlar: ikki telefonda haqiqiy test, iOS yo‘q, ko‘p kichik fayllarda
-    har fayl uchun boshqaruv aylanishi.
+12. Ikki telefon sinovida topilgan xato va tuzatish (alohida bo‘lim): har bir oqim "failed after 0 of
+    -1 bytes" bilan uzilardi, chunki yuboruvchi pipe’ning o‘qish tomonini sendPayload() dan keyin
+    yopib qo‘yardi, Nearby esa shu deskriptordan o‘qishda davom etadi. Endi u faqat Nearby oqimni
+    rad etganda yopiladi. Shu bilan birga qo‘shildi: avtomatik qayta urinish (fayl uchun 4 tagacha
+    urinish, har biri checkpoint’dan davom etadi, qabul qiluvchi 60 s kutadi), abort’da checkpoint
+    saqlanishi, logcat’da `OTEngine` diagnostikasi va xato oynasida "Texnik ma’lumot".
+13. Release: v1.2.0 (build 3), universal APK (arm64-v8a, armeabi-v7a, x86_64), ~69 MB,
+    git tegi `v1.2.0`.
+14. Cheklovlar va keyingi qadamlar: haqiqiy MB/s o‘lchovlari, iOS yo‘q, ko‘p kichik fayllarda har fayl
+    uchun boshqaruv aylanishi.
 
 ## 2. Texnik talablar
 - HTML+CSS bilan yoz, so‘ng Microsoft Edge headless orqali PDF qil:
