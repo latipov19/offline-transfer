@@ -604,6 +604,18 @@ abstract class AppLocalizations {
   /// **'End-to-end encrypted'**
   String get statusEncrypted;
 
+  /// No description provided for @statusRetrying.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnecting, continuing where it stopped…'**
+  String get statusRetrying;
+
+  /// No description provided for @technicalDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Technical details: {detail}'**
+  String technicalDetails(String detail);
+
   /// No description provided for @waitingSender.
   ///
   /// In en, this message translates to:

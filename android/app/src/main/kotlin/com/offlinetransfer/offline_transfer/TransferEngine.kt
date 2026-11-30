@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.system.Os
+import android.util.Log
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.ConnectionsClient
 import com.google.android.gms.nearby.connection.Payload
@@ -29,6 +30,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -98,14 +100,24 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                     result.success(null)
                 }
                 "cancelSend" -> {
-                    sends[call.require<String>("transferId")]?.cancel()
-                    result.success(null)
+                    val job = sends[call.require<String>("transferId")]
+                    job?.cancel()
+                    // Reply once the job has fully stopped, so a retry never overlaps it.
+                    io.execute {
+                        job?.awaitFinished()
+                        main.post { result.success(null) }
+                    }
                 }
                 "armReceive" -> armReceive(call, result)
                 "cancelReceive" -> {
                     val transferId = call.require<String>("transferId")
-                    synchronized(lock) { receive?.takeIf { it.transferId == transferId } }?.cancel()
-                    result.success(null)
+                    val job = synchronized(lock) { receive?.takeIf { it.transferId == transferId } }
+                    job?.cancel()
+                    // Reply after the job wrote its final checkpoint, so a retry resumes from it.
+                    io.execute {
+                        job?.awaitFinished()
+                        main.post { result.success(null) }
+                    }
                 }
                 "reset" -> {
                     cancelAll()
@@ -143,14 +155,23 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
 
     private fun accept(endpointId: String, result: MethodChannel.Result) {
         client.acceptConnection(endpointId, payloadCallback)
-            .addOnSuccessListener { result.success(true) }
-            .addOnFailureListener { e -> result.error("ACCEPT", e.message, null) }
+            .addOnSuccessListener {
+                Log.i(TAG, "accepted $endpointId")
+                result.success(true)
+            }
+            .addOnFailureListener { e ->
+                Log.w(TAG, "accept $endpointId failed: ${e.message}")
+                result.error("ACCEPT", e.message, null)
+            }
     }
 
     private fun sendBytes(endpointId: String, data: ByteArray, result: MethodChannel.Result) {
         client.sendPayload(endpointId, Payload.fromBytes(data))
             .addOnSuccessListener { result.success(null) }
-            .addOnFailureListener { e -> result.error("SEND", e.message, null) }
+            .addOnFailureListener { e ->
+                Log.w(TAG, "control message (${data.size} B) failed: ${e.message}")
+                result.error("SEND", e.message, null)
+            }
     }
 
     private val payloadCallback = object : PayloadCallback() {
@@ -159,7 +180,10 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                 Payload.Type.BYTES -> payload.asBytes()?.let { bytes ->
                     emit(mapOf("type" to "bytes", "endpointId" to endpointId, "data" to bytes))
                 }
-                Payload.Type.STREAM -> claimStream(payload)
+                Payload.Type.STREAM -> {
+                    Log.i(TAG, "incoming stream ${payload.id}")
+                    claimStream(payload)
+                }
                 else -> client.cancelPayload(payload.id)
             }
         }
@@ -172,9 +196,16 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                 return
             }
             val id = update.payloadId
-            sends.values.firstOrNull { it.payloadId == id }?.control?.abort("Connection lost")
-            synchronized(lock) { receive?.takeIf { it.payloadId == id } }
-                ?.control?.abort("Connection lost")
+            val send = sends.values.firstOrNull { it.payloadId == id }
+            val recv = synchronized(lock) { receive?.takeIf { it.payloadId == id } }
+            if (send == null && recv == null) return
+            val what = if (status == PayloadTransferUpdate.Status.FAILURE) "failed" else "was cancelled"
+            // Keep "Connection lost" first: Dart classifies by it.
+            val reason = "Connection lost: Nearby stream $id $what after " +
+                "${update.bytesTransferred} of ${update.totalBytes} bytes"
+            Log.w(TAG, reason)
+            send?.control?.abort(reason)
+            recv?.control?.abort(reason)
         }
     }
 
@@ -234,6 +265,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
     ) {
         val control = StreamControl(progressReporter(transferId, "send", size))
         @Volatile var payloadId: Long = NO_PAYLOAD
+        private val finished = CountDownLatch(1)
 
         fun cancel() {
             control.abort(StreamControl.CANCELLED)
@@ -241,9 +273,14 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
             if (id != NO_PAYLOAD) client.cancelPayload(id)
         }
 
+        fun awaitFinished() {
+            finished.await(JOB_STOP_TIMEOUT_S, TimeUnit.SECONDS)
+        }
+
         fun run() {
             var pipe: Array<ParcelFileDescriptor>? = null
             var handedOff = false
+            Log.i(TAG, "send $transferId: $size bytes from offset $offset")
             try {
                 val actualSize = sourceSize(source)
                 if (actualSize >= 0 && actualSize != size) {
@@ -265,13 +302,15 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                 client.sendPayload(endpointId, payload)
                     .addOnSuccessListener { runCatching { readSide.close() } }
                     .addOnFailureListener { e ->
+                        Log.w(TAG, "send $transferId: Nearby refused stream: ${e.message}")
                         runCatching { readSide.close() }
-                        control.abort(e.message ?: "Could not start the transfer")
+                        control.abort("Could not start the stream: ${e.message}")
                     }
                 val digest = input.use {
                     StreamSender(key, transferId, size, offset, control).run(it, output)
                 }
                 output.close()
+                Log.i(TAG, "send $transferId: all records written")
                 emit(
                     mapOf(
                         "type" to "sendDone",
@@ -283,11 +322,13 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
             } catch (e: Exception) {
                 val id = payloadId
                 if (id != NO_PAYLOAD) runCatching { client.cancelPayload(id) }
+                val message = control.abortReason ?: describe(e)
+                Log.w(TAG, "send $transferId failed: $message", e)
                 emit(
                     mapOf(
                         "type" to "sendError",
                         "transferId" to transferId,
-                        "message" to (control.abortReason ?: e.message ?: e.toString()),
+                        "message" to message,
                         "cancelled" to (control.abortReason == StreamControl.CANCELLED),
                     ),
                 )
@@ -297,6 +338,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                     if (!handedOff) runCatching { it[0].close() }
                 }
                 sends.remove(transferId, this)
+                finished.countDown()
             }
         }
     }
@@ -323,15 +365,26 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
             offset = offset,
             size = size,
         )
-        synchronized(lock) {
-            receive?.cancel()
-            receive = job
-            unclaimedStream?.let {
-                job.offer(it)
-                unclaimedStream = null
-            }
+        // Detach any earlier attempt first: streams arriving meanwhile wait as
+        // unclaimed instead of reaching a job that is shutting down.
+        val previous = synchronized(lock) {
+            val old = receive
+            receive = null
+            old
         }
-        io.execute(job::run)
+        previous?.cancel()
+        io.execute {
+            // Never let two attempts touch the same partial file at once.
+            previous?.awaitFinished()
+            synchronized(lock) {
+                receive = job
+                unclaimedStream?.let {
+                    job.offer(it)
+                    unclaimedStream = null
+                }
+            }
+            job.run()
+        }
         result.success(null)
     }
 
@@ -357,6 +410,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
         val control = StreamControl(progressReporter(transferId, "recv", size))
         @Volatile var payloadId: Long = NO_PAYLOAD
         private val streams = LinkedBlockingQueue<Payload>()
+        private val finished = CountDownLatch(1)
 
         fun offer(payload: Payload) {
             streams.offer(payload)
@@ -368,9 +422,14 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
             if (id != NO_PAYLOAD) client.cancelPayload(id)
         }
 
+        fun awaitFinished() {
+            finished.await(JOB_STOP_TIMEOUT_S, TimeUnit.SECONDS)
+        }
+
         fun run() {
             var file: RandomAccessFile? = null
             var receiver: StreamReceiver? = null
+            Log.i(TAG, "receive $transferId: $size bytes from offset $offset")
             try {
                 val part = File(partPath)
                 part.parentFile?.mkdirs()
@@ -379,8 +438,10 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                 if (needed > 0 && free < needed + SPACE_MARGIN) {
                     throw NoSpaceException(needed, free)
                 }
+                // Deliberately not closed on abort: the receiver still needs it to
+                // fsync and checkpoint what it verified (closing the stream is enough
+                // to wake a blocked read).
                 file = RandomAccessFile(part, "rw")
-                control.closeOnAbort(file)
                 val activeReceiver = StreamReceiver(key, transferId, size, offset, control) {
                     writeCheckpoint(partPath, it)
                 }
@@ -400,6 +461,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                         activeReceiver.readHeader(input)
                     } catch (e: ProtocolException) {
                         // A stale stream from an earlier attempt; wait for the right one.
+                        Log.w(TAG, "receive $transferId: ignoring stream ${payload.id}: ${e.message}")
                         runCatching { stream.close() }
                         client.cancelPayload(payload.id)
                         continue
@@ -407,6 +469,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                     val digest = activeReceiver.run(input, header, file)
                     runCatching { stream.close() }
                     file.close()
+                    Log.i(TAG, "receive $transferId: complete")
                     emit(
                         mapOf(
                             "type" to "recvDone",
@@ -418,12 +481,15 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                     return
                 }
             } catch (e: Exception) {
+                val message = control.abortReason ?: describe(e)
+                val saved = receiver?.durableBytes ?: offset
+                Log.w(TAG, "receive $transferId failed after saving $saved bytes: $message", e)
                 val event = mutableMapOf<String, Any?>(
                     "type" to "recvError",
                     "transferId" to transferId,
-                    "message" to (control.abortReason ?: e.message ?: e.toString()),
+                    "message" to message,
                     "cancelled" to (control.abortReason == StreamControl.CANCELLED),
-                    "checkpoint" to (receiver?.durableBytes ?: offset),
+                    "checkpoint" to saved,
                 )
                 if (e is NoSpaceException) {
                     event["code"] = "noSpace"
@@ -434,6 +500,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
             } finally {
                 runCatching { file?.close() }
                 synchronized(lock) { if (receive === this) receive = null }
+                finished.countDown()
             }
         }
     }
@@ -618,5 +685,13 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
         private const val PROGRESS_INTERVAL_MS = 200L
         private const val SPACE_MARGIN = 32L shl 20
         private const val F_SETPIPE_SZ = 1031
+        private const val JOB_STOP_TIMEOUT_S = 5L
+        private const val TAG = "OTEngine"
+
+        /** Readable cause; a truncated stream is reported as a lost connection. */
+        private fun describe(error: Exception): String = when (error) {
+            is java.io.EOFException -> "Connection closed before the file was complete"
+            else -> "${error.javaClass.simpleName}: ${error.message ?: "no details"}"
+        }
     }
 }

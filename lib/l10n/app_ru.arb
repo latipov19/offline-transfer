@@ -89,6 +89,8 @@
   "statusPreparing": "Подготовка",
   "statusVerifying": "Проверка SHA-256",
   "statusEncrypted": "Сквозное шифрование",
+  "statusRetrying": "Переподключение, продолжаем с того же места…",
+  "technicalDetails": "Технические сведения: {detail}",
   "waitingSender": "Ожидание отправителя…",
   "preparingFile": "Подготовка…",
   "bytesOf": "{done} из {total}",

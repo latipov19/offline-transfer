@@ -504,11 +504,15 @@ class TransferResultPanel extends StatelessWidget {
     this.facts = const [],
     this.savedLabel,
     this.onOpen,
+    this.detail,
   });
 
   final bool completed;
   final String headline;
   final String message;
+
+  /// Technical cause, shown small so a report can quote it.
+  final String? detail;
   final List<ResultFile> files;
   final List<(IconData, String)> facts;
   final String? savedLabel;
@@ -540,6 +544,14 @@ class TransferResultPanel extends StatelessWidget {
           textAlign: TextAlign.center,
           style: AppText.subhead.copyWith(color: c.secondaryLabel),
         ),
+        if (detail != null) ...[
+          const SizedBox(height: 10),
+          SelectableText(
+            l.technicalDetails(detail!),
+            textAlign: TextAlign.center,
+            style: AppText.caption.copyWith(color: c.tertiaryLabel),
+          ),
+        ],
         if (facts.isNotEmpty) ...[
           const SizedBox(height: 16),
           Wrap(

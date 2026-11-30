@@ -305,6 +305,14 @@ class AppLocalizationsRu extends AppLocalizations {
   String get statusEncrypted => 'Сквозное шифрование';
 
   @override
+  String get statusRetrying => 'Переподключение, продолжаем с того же места…';
+
+  @override
+  String technicalDetails(String detail) {
+    return 'Технические сведения: $detail';
+  }
+
+  @override
   String get waitingSender => 'Ожидание отправителя…';
 
   @override

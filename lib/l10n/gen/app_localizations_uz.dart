@@ -300,6 +300,15 @@ class AppLocalizationsUz extends AppLocalizations {
   String get statusEncrypted => 'Uchdan-uchgacha shifrlangan';
 
   @override
+  String get statusRetrying =>
+      'Qayta ulanmoqda, to‘xtagan joyidan davom etadi…';
+
+  @override
+  String technicalDetails(String detail) {
+    return 'Texnik ma’lumot: $detail';
+  }
+
+  @override
   String get waitingSender => 'Yuboruvchi kutilmoqda…';
 
   @override

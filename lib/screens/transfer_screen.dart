@@ -71,6 +71,10 @@ class _TransferScreenState extends State<TransferScreen> {
   _Text? _error;
   int? _savedBytes;
   bool _paused = false;
+
+  /// A file attempt failed and is being resumed automatically.
+  bool _retrying = false;
+  String? _errorDetail;
   bool _wifiOff = false;
   bool _disconnected = false;
   bool _userCancelled = false;
@@ -177,7 +181,16 @@ class _TransferScreenState extends State<TransferScreen> {
           _progress = null;
           _phase = _Phase.transferring;
         });
-        await _service.sendFile(item: item, sessionKey: key);
+        await _service.sendFileReliably(
+          item: item,
+          sessionKey: key,
+          stillConnected: () =>
+              !_disconnected && NearbyService.instance.connectedEndpointId != null,
+          onRetry: (attempt, failure) {
+            debugPrint('[Transfer] retry $attempt for ${file.name}: $failure');
+            if (mounted) setState(() => _retrying = true);
+          },
+        );
         await _persistQueue;
         await _repository.updateProgress(
           transferId: item.transferId,
@@ -192,7 +205,7 @@ class _TransferScreenState extends State<TransferScreen> {
     } on TransferCancelled {
       _onStopped();
     } on TransferFailure catch (failure) {
-      _fail((l) => l.failure(failure), failure.savedBytes);
+      _fail((l) => l.failure(failure), failure.savedBytes, failure);
     } catch (_) {
       _fail((l) => _disconnected ? l.failConnectionLost : l.failGeneric, null);
     }
@@ -236,6 +249,10 @@ class _TransferScreenState extends State<TransferScreen> {
             }
           });
         },
+        onFileRetry: (init, failure) {
+          debugPrint('[Transfer] waiting for retry of ${init.fileName}: $failure');
+          if (mounted) setState(() => _retrying = true);
+        },
         onFileSaved: (init, path) async {
           await _persistQueue;
           await _repository.updateProgress(
@@ -257,7 +274,7 @@ class _TransferScreenState extends State<TransferScreen> {
       if (_phase != _Phase.completed) _onStopped();
     } on TransferFailure catch (failure) {
       if (_phase != _Phase.completed) {
-        _fail((l) => l.failure(failure), failure.savedBytes);
+        _fail((l) => l.failure(failure), failure.savedBytes, failure);
       }
     } catch (_) {
       if (_phase != _Phase.completed) _fail((l) => l.failGeneric, null);
@@ -272,6 +289,11 @@ class _TransferScreenState extends State<TransferScreen> {
     setState(() {
       _progress = progress;
       _paused = progress.status == TransferProgressStatus.paused;
+      _retrying = switch (progress.status) {
+        TransferProgressStatus.failed => true,
+        TransferProgressStatus.connecting => _retrying,
+        _ => false,
+      };
     });
   }
 
@@ -327,11 +349,13 @@ class _TransferScreenState extends State<TransferScreen> {
     });
   }
 
-  void _fail(_Text message, int? savedBytes) {
+  void _fail(_Text message, int? savedBytes, [TransferFailure? failure]) {
+    if (failure != null) debugPrint('[Transfer] failed: $failure');
     if (!mounted || _phase == _Phase.completed) return;
     setState(() {
       _phase = _Phase.failed;
       _error = message;
+      _errorDetail = failure?.detail;
       _savedBytes = savedBytes;
       _finishedAt = DateTime.now();
     });
@@ -402,6 +426,7 @@ class _TransferScreenState extends State<TransferScreen> {
     final remaining = (_batchBytes > 0 ? _batchBytes - overallDone : 0).clamp(0, 1 << 62);
     final waiting = _phase == _Phase.waiting;
     final status = switch (progress?.status) {
+      _ when _retrying => l.statusRetrying,
       _ when waiting => widget.isReceiver ? l.statusWaitingFiles : l.connecting,
       TransferProgressStatus.connecting || null => l.statusPreparing,
       TransferProgressStatus.verifying => l.statusVerifying,
@@ -473,6 +498,7 @@ class _TransferScreenState extends State<TransferScreen> {
       completed: false,
       headline: l.transferInterrupted,
       message: _error?.call(l) ?? l.transferStopped,
+      detail: _errorDetail,
       savedLabel: saved != null && saved > 0
           ? l.savedResume(l.bytes(saved))
           : widget.isReceiver

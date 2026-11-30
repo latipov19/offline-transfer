@@ -116,6 +116,8 @@ class FakeLink {
       stallTimeout: const Duration(seconds: 1),
       verificationTimeout: const Duration(seconds: 1),
       progressInterval: Duration.zero,
+      retryWindow: const Duration(seconds: 2),
+      retryDelay: (_) => Duration.zero,
     );
     receiver = TransferService(
       engine: receiverEngine,
@@ -131,6 +133,8 @@ class FakeLink {
       stallTimeout: const Duration(seconds: 1),
       verificationTimeout: const Duration(seconds: 1),
       progressInterval: Duration.zero,
+      retryWindow: const Duration(seconds: 2),
+      retryDelay: (_) => Duration.zero,
     );
     sender.progressStream.listen(sentProgress.add);
     receiver.progressStream.listen(receivedProgress.add);
@@ -151,6 +155,7 @@ class FakeLink {
   final pumps = <Future<void>>[];
   final saved = <String>[];
   final batches = <BatchPayload>[];
+  final retries = <FailureReason>[];
   ArmedJob? armed;
   int? failAfterBytes;
   bool corrupt = false;
@@ -270,6 +275,7 @@ class FakeLink {
           onBatch: batches.add,
           onFileStart: (_) async {},
           onFileSaved: (_, path) async => saved.add(path),
+          onFileRetry: (_, failure) => retries.add(failure.reason),
         )
         .catchError((Object error) {
           sessionError = error;
@@ -357,29 +363,92 @@ void main() {
     expect(await File(link.saved.first).length(), 0);
   });
 
-  test('resumes after a dropped link from the durable checkpoint', () async {
+  test('a dropped stream keeps the session and resumes from the checkpoint', () async {
     link.listen();
     await link.hello();
     final item = await source('resume-me', 3 * _record + 7);
     link.failAfterBytes = 2 * _record + 100;
     await expectLater(
       link.sender.sendFile(item: item, sessionKey: link.key),
-      throwsA(isA<TransferFailure>()),
+      throwsA(
+        isA<TransferFailure>().having((f) => f.retryable, 'retryable', isTrue),
+      ),
     );
-    await link.session;
-    expect(link.sessionError, isA<TransferFailure>());
-    expect((link.sessionError! as TransferFailure).savedBytes, 2 * _record);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // The receiver keeps its session open, waiting for the retry.
+    expect(link.sessionError, isNull);
+    expect(link.retries, [FailureReason.connectionLost]);
 
-    // Reconnect: a fresh session continues from the checkpoint.
     link.failAfterBytes = null;
-    link.sessionError = null;
-    link.listen();
-    await link.hello();
     await link.sender.sendFile(item: item, sessionKey: link.key);
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     expect(link.offsets, [0, 2 * _record]);
     expect(await bytesOf(link.saved.single), await bytesOf(item.sourcePath!));
+    expect(link.sessionError, isNull);
+  });
+
+  test('sendFileReliably resumes automatically after a drop', () async {
+    link.listen();
+    await link.hello();
+    final item = await source('auto-resume', 5 * _record + 3);
+    link.failAfterBytes = 3 * _record + 10;
+    final attempts = <int>[];
+    await link.sender.sendFileReliably(
+      item: item,
+      sessionKey: link.key,
+      onRetry: (attempt, failure) {
+        attempts.add(attempt);
+        link.failAfterBytes = null; // the link recovers
+      },
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(attempts, [1]);
+    expect(link.offsets, [0, 3 * _record]);
+    expect(await bytesOf(link.saved.single), await bytesOf(item.sourcePath!));
+  });
+
+  test('after the last attempt the receiver is told why the session ended', () async {
+    link.listen();
+    await link.hello();
+    final item = await source('hopeless', 3 * _record);
+    link.failAfterBytes = _record + 1;
+    var retries = 0;
+    await expectLater(
+      link.sender.sendFileReliably(
+        item: item,
+        sessionKey: link.key,
+        onRetry: (_, _) => retries++,
+      ),
+      throwsA(isA<TransferFailure>()),
+    );
+    await link.session;
+    expect(retries, TransferService.maxAttempts - 1);
+    expect(
+      link.sessionError,
+      isA<TransferFailure>()
+          .having((f) => f.reason, 'reason', FailureReason.connectionLost)
+          .having((f) => f.remote, 'remote', isTrue),
+    );
+    // Every retry resumed from the first record boundary it had saved.
+    expect(link.offsets, [0, _record, _record, _record]);
+  });
+
+  test('permanent failures are not retried', () async {
+    link.listen();
+    await link.hello();
+    link.noSpace = true;
+    final item = await source('no-room', 2 * _record);
+    var retries = 0;
+    await expectLater(
+      link.sender.sendFileReliably(
+        item: item,
+        sessionKey: link.key,
+        onRetry: (_, _) => retries++,
+      ),
+      throwsA(isA<TransferFailure>()),
+    );
+    expect(retries, 0);
   });
 
   test('a digest mismatch discards the file and fails both sides', () async {

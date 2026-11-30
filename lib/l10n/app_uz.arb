@@ -89,6 +89,8 @@
   "statusPreparing": "Tayyorlanmoqda",
   "statusVerifying": "SHA-256 tekshirilmoqda",
   "statusEncrypted": "Uchdan-uchgacha shifrlangan",
+  "statusRetrying": "Qayta ulanmoqda, to‘xtagan joyidan davom etadi…",
+  "technicalDetails": "Texnik ma’lumot: {detail}",
   "waitingSender": "Yuboruvchi kutilmoqda…",
   "preparingFile": "Tayyorlanmoqda…",
   "bytesOf": "{done} / {total}",

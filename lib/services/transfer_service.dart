@@ -32,6 +32,8 @@ class TransferService {
     this.stallTimeout = AppConstants.stallTimeout,
     this.verificationTimeout = AppConstants.verificationTimeout,
     this.progressInterval = const Duration(milliseconds: 200),
+    this.retryWindow = const Duration(seconds: 60),
+    this.retryDelay = _defaultRetryDelay,
   }) : _sendControlBytes = sendControl,
        _endpointId = endpointId ?? (() => null);
 
@@ -54,6 +56,17 @@ class TransferService {
   final Duration verificationTimeout;
   final Duration progressInterval;
 
+  /// How long the receiver waits for the sender to retry a failed file.
+  final Duration retryWindow;
+
+  /// Pause before the sender's retry number [attempt] (1-based).
+  final Duration Function(int attempt) retryDelay;
+
+  /// Attempts per file before giving up (first try included).
+  static const int maxAttempts = 4;
+
+  static Duration _defaultRetryDelay(int attempt) => Duration(seconds: attempt);
+
   final _progress = StreamController<TransferProgress>.broadcast();
   Stream<TransferProgress> get progressStream => _progress.stream;
 
@@ -65,6 +78,33 @@ class TransferService {
   bool get isBusy => _sendJob != null || _session != null;
 
   // ── Sender ────────────────────────────────────────────────────────────
+
+  /// Sends [item], retrying transient failures (a dropped stream, a stall)
+  /// while [stillConnected] holds. Each retry resumes from the receiver's
+  /// checkpoint. On a final failure the receiver is told the session is over.
+  Future<void> sendFileReliably({
+    required TransferItem item,
+    required Uint8List sessionKey,
+    bool Function()? stillConnected,
+    void Function(int attempt, TransferFailure failure)? onRetry,
+  }) async {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        await sendFile(item: item, sessionKey: sessionKey);
+        return;
+      } on TransferFailure catch (failure) {
+        final connected = stillConnected?.call() ?? true;
+        if (!failure.retryable || attempt >= maxAttempts || !connected) {
+          await _quietly(
+            () => _sendControlRaw(sessionKey, MessageType.error, failure.toPayload(null)),
+          );
+          rethrow;
+        }
+        onRetry?.call(attempt, failure);
+        await Future<void>.delayed(retryDelay(attempt));
+      }
+    }
+  }
 
   /// Announces this device to the receiver; must precede any file.
   Future<void> sendHello(Uint8List key, HelloPayload hello) =>
@@ -254,6 +294,7 @@ class TransferService {
     required Future<void> Function(TransferInitPayload init) onFileStart,
     required Future<void> Function(TransferInitPayload init, String path) onFileSaved,
     void Function(BatchPayload batch)? onBatch,
+    void Function(TransferInitPayload init, TransferFailure failure)? onFileRetry,
   }) async {
     if (isBusy) throw StateError('Another transfer is active');
     final session = _Job('session', sessionKey);
@@ -303,9 +344,12 @@ class TransferService {
             file?.cancelled = true;
           case MessageType.error:
             final failure = TransferFailure.fromPayload(message.payload);
-            session.remoteFailed = true;
-            session.error ??= failure;
-            if (file != null) {
+            if (message.transferId == null) {
+              // Session-level: the sender gave up.
+              session.remoteFailed = true;
+              session.error ??= failure;
+            } else if (forFile) {
+              // One attempt failed; the sender may retry the same file.
               file.remoteFailed = true;
               file.error ??= failure;
             }
@@ -372,12 +416,32 @@ class TransferService {
         reason: FailureReason.unverified,
       );
       onHello(hello!);
+      TransferFailure? pending;
       while (true) {
-        await _waitFor([session], () => queue.isNotEmpty);
+        try {
+          await _waitFor(
+            [session],
+            () => queue.isNotEmpty,
+            // After a failed attempt, give the sender a window to retry.
+            timeout: pending == null ? null : retryWindow,
+            reason: pending?.reason ?? FailureReason.stalled,
+          );
+        } on TransferFailure {
+          // A session error (e.g. the sender gave up) is more precise than ours.
+          if (session.error != null || pending == null) rethrow;
+          throw pending;
+        }
         final init = queue.removeAt(0);
         await onFileStart(init);
-        final path = await _receiveFile(init, session, state);
-        await onFileSaved(init, path);
+        try {
+          final path = await _receiveFile(init, session, state);
+          pending = null;
+          await onFileSaved(init, path);
+        } on TransferFailure catch (failure) {
+          if (!failure.retryable) rethrow;
+          pending = failure;
+          onFileRetry?.call(init, failure);
+        }
       }
     } finally {
       for (final subscription in subscriptions) {
@@ -870,6 +934,18 @@ class TransferFailure implements Exception {
   /// Reported by the other device rather than detected here.
   final bool remote;
 
+  /// Transient: resending the same file (resuming) can succeed.
+  bool get retryable => switch (reason) {
+    FailureReason.connectionLost ||
+    FailureReason.stalled ||
+    FailureReason.corrupted ||
+    FailureReason.notConfirmed ||
+    FailureReason.noResponse ||
+    FailureReason.peerStopped ||
+    FailureReason.unknown => true,
+    _ => false,
+  };
+
   TransferFailure withSaved(int? bytes) => bytes == null
       ? this
       : TransferFailure(
@@ -882,8 +958,9 @@ class TransferFailure implements Exception {
         );
 
   /// Error payload for the peer.
-  Map<String, dynamic> toPayload(String tid) => {
-    'tid': tid,
+  /// Error payload for the peer; without [tid] it ends the whole session.
+  Map<String, dynamic> toPayload(String? tid) => {
+    'tid': ?tid,
     'r': reason.name,
     'm': ?detail,
     'n': ?needed,

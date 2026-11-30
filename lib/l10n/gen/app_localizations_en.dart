@@ -299,6 +299,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusEncrypted => 'End-to-end encrypted';
 
   @override
+  String get statusRetrying => 'Reconnecting, continuing where it stopped…';
+
+  @override
+  String technicalDetails(String detail) {
+    return 'Technical details: $detail';
+  }
+
+  @override
   String get waitingSender => 'Waiting for the sender…';
 
   @override
