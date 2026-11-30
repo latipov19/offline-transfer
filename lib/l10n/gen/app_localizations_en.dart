@@ -340,6 +340,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get wifiOff => 'Wi-Fi is off. Turn it on for full speed.';
 
   @override
+  String get wifiOffPeer =>
+      'Wi-Fi is off on the other phone. Turn it on there for full speed.';
+
+  @override
+  String get slowLink =>
+      'Slow link (Bluetooth). Keep Wi-Fi on and the phones close.';
+
+  @override
   String get stopTitle => 'Stop the transfer?';
 
   @override

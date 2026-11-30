@@ -281,6 +281,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
             var pipe: Array<ParcelFileDescriptor>? = null
             var handedOff = false
             Log.i(TAG, "send $transferId: $size bytes from offset $offset")
+            val startedAt = SystemClock.elapsedRealtime()
             try {
                 val actualSize = sourceSize(source)
                 if (actualSize >= 0 && actualSize != size) {
@@ -311,7 +312,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                     StreamSender(key, transferId, size, offset, control).run(it, output)
                 }
                 output.close()
-                Log.i(TAG, "send $transferId: all records written")
+                Log.i(TAG, "send $transferId: all records written, ${rate(size - offset, startedAt)}")
                 emit(
                     mapOf(
                         "type" to "sendDone",
@@ -450,11 +451,14 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                 while (true) {
                     control.ensureActive()
                     val payload = streams.poll(500, TimeUnit.MILLISECONDS) ?: continue
-                    val stream = payload.asStream()?.asInputStream()
-                    if (stream == null) {
+                    val incoming = payload.asStream()?.asInputStream()
+                    if (incoming == null) {
                         client.cancelPayload(payload.id)
                         continue
                     }
+                    // Keep the network draining while we decrypt, write and fsync.
+                    val stream = ReadAheadInputStream(incoming)
+                    val startedAt = SystemClock.elapsedRealtime()
                     payloadId = payload.id
                     control.closeOnAbort(stream)
                     val input = StreamReceiver.dataInput(stream)
@@ -470,7 +474,7 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                     val digest = activeReceiver.run(input, header, file)
                     runCatching { stream.close() }
                     file.close()
-                    Log.i(TAG, "receive $transferId: complete")
+                    Log.i(TAG, "receive $transferId: complete, ${rate(size - offset, startedAt)}")
                     emit(
                         mapOf(
                             "type" to "recvDone",
@@ -688,6 +692,11 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
         private const val F_SETPIPE_SZ = 1031
         private const val JOB_STOP_TIMEOUT_S = 5L
         private const val TAG = "OTEngine"
+
+        private fun rate(bytes: Long, since: Long): String {
+            val seconds = (SystemClock.elapsedRealtime() - since).coerceAtLeast(1) / 1000.0
+            return "%d bytes in %.1f s = %.2f MB/s".format(bytes, seconds, bytes / seconds / (1 shl 20))
+        }
 
         /** Readable cause; a truncated stream is reported as a lost connection. */
         private fun describe(error: Exception): String = when (error) {

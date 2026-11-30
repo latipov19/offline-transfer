@@ -70,6 +70,12 @@ class TransferService {
   final _progress = StreamController<TransferProgress>.broadcast();
   Stream<TransferProgress> get progressStream => _progress.stream;
 
+  /// This phone's Wi-Fi state, shared with the peer (null if unknown).
+  bool? localWifiEnabled;
+
+  /// Called on the sender when the receiver reports its Wi-Fi state.
+  void Function(bool enabled)? onPeerWifi;
+
   _Job? _sendJob;
   _Job? _session;
   _Job? _fileJob;
@@ -159,6 +165,8 @@ class TransferService {
           switch (message.type) {
             case MessageType.transferResume:
               offset ??= (message.payload['off'] as num?)?.toInt();
+              final peerWifi = message.payload['w'];
+              if (peerWifi is bool) onPeerWifi?.call(peerWifi);
             case MessageType.progress:
               job.touch();
             case MessageType.verified:
@@ -528,7 +536,11 @@ class TransferService {
           available: (details['available'] as num?)?.toInt(),
         );
       }
-      await _sendControl(job, MessageType.transferResume, {'tid': id, 'off': offset});
+      await _sendControl(job, MessageType.transferResume, {
+        'tid': id,
+        'off': offset,
+        'w': ?localWifiEnabled,
+      });
       emit(TransferProgressStatus.transferring);
       await _waitFor(
         [session, job],

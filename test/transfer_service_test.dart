@@ -363,6 +363,34 @@ void main() {
     expect(await File(link.saved.first).length(), 0);
   });
 
+  test('each phone learns whether Wi-Fi is off on the other one', () async {
+    HelloPayload? hello;
+    link.receiver.localWifiEnabled = false;
+    final reported = <bool>[];
+    link.sender.onPeerWifi = reported.add;
+    link.session = link.receiver
+        .receiveSession(
+          sessionKey: link.key,
+          onHello: (h) => hello = h,
+          onFileStart: (_) async {},
+          onFileSaved: (_, path) async => link.saved.add(path),
+        )
+        .catchError((Object error) => link.sessionError = error);
+    await link.sender.sendHello(
+      link.key,
+      const HelloPayload(
+        protocolVersion: AppConstants.protocolVersion,
+        deviceId: 'phone-a',
+        deviceName: 'Phone A',
+        wifiEnabled: true,
+      ),
+    );
+    final item = await source('wifi', 1000);
+    await link.sender.sendFile(item: item, sessionKey: link.key);
+    expect(hello?.wifiEnabled, isTrue);
+    expect(reported, [false]);
+  });
+
   test('a dropped stream keeps the session and resumes from the checkpoint', () async {
     link.listen();
     await link.hello();

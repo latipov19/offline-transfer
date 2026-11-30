@@ -100,6 +100,8 @@
   "files": "Fayllar",
   "queuePosition": "{index} / {count}",
   "wifiOff": "Wi-Fi o‘chiq. To‘liq tezlik uchun uni yoqing.",
+  "wifiOffPeer": "Boshqa telefonda Wi-Fi o‘chiq. To‘liq tezlik uchun uni o‘sha yerda yoqing.",
+  "slowLink": "Sekin ulanish (Bluetooth). Wi-Fi’ni yoqing va telefonlarni yaqin tuting.",
   "stopTitle": "Uzatish to‘xtatilsinmi?",
   "stopMessage": "Qabul qilingan qism saqlanadi, qayta yuborilganda uzatish to‘xtagan joyidan davom etadi.",
   "keepGoing": "Davom etish",

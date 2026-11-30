@@ -3,7 +3,7 @@ class AppConstants {
 
   // App info
   static const String appName = 'Offline Transfer';
-  static const String appVersion = '1.2.0';
+  static const String appVersion = '1.2.1';
 
   /// v3: native AES-256-GCM record streams over Nearby STREAM payloads.
   static const int protocolVersion = 3;

@@ -76,6 +76,10 @@ class _TransferScreenState extends State<TransferScreen> {
   bool _retrying = false;
   String? _errorDetail;
   bool _wifiOff = false;
+  bool _peerWifiOff = false;
+
+  /// When the current file started moving data (for slow-link detection).
+  DateTime? _fileStartedAt;
   bool _disconnected = false;
   bool _userCancelled = false;
   final DateTime _startedAt = DateTime.now();
@@ -94,9 +98,9 @@ class _TransferScreenState extends State<TransferScreen> {
     super.initState();
     _progressSub = _service.progressStream.listen(_onProgress);
     _disconnectSub = NearbyService.instance.disconnectionStream.listen((_) => _onDisconnected());
-    NativeFiles.isWifiEnabled().then((enabled) {
-      if (mounted && !enabled) setState(() => _wifiOff = true);
-    });
+    _service.onPeerWifi = (enabled) {
+      if (mounted) setState(() => _peerWifiOff = !enabled);
+    };
     // Starts after the first frame so the notification can use the app language.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_run());
@@ -106,6 +110,8 @@ class _TransferScreenState extends State<TransferScreen> {
   @override
   void dispose() {
     _progressSub?.cancel();
+    _service.onPeerWifi = null;
+    _service.localWifiEnabled = null;
     _disconnectSub?.cancel();
     _service.cancel(notifyPeer: !_finished);
     NearbyService.instance.stopAll();
@@ -121,6 +127,11 @@ class _TransferScreenState extends State<TransferScreen> {
 
   Future<void> _run() async {
     final l = context.l10n;
+    // Shared with the peer: Wi-Fi off on either phone keeps the link on Bluetooth.
+    final wifi = await NativeFiles.isWifiEnabled();
+    _service.localWifiEnabled = wifi;
+    if (!mounted) return;
+    setState(() => _wifiOff = !wifi);
     // The foreground service keeps radios awake; a refusal must not stop the transfer.
     await _quietly(
       () => BackgroundTransferService.start(
@@ -157,6 +168,7 @@ class _TransferScreenState extends State<TransferScreen> {
           protocolVersion: AppConstants.protocolVersion,
           deviceId: deviceId,
           deviceName: deviceName,
+          wifiEnabled: _service.localWifiEnabled,
         ),
       );
       await _service.sendBatch(
@@ -178,6 +190,7 @@ class _TransferScreenState extends State<TransferScreen> {
         setState(() {
           _fileIndex = i;
           _currentName = file.name;
+          _fileStartedAt = null;
           _progress = null;
           _phase = _Phase.transferring;
         });
@@ -222,6 +235,7 @@ class _TransferScreenState extends State<TransferScreen> {
           setState(() {
             _peerName = hello.deviceName;
             _peerDeviceId = hello.deviceId;
+            _peerWifiOff = hello.wifiEnabled == false;
           });
         },
         onBatch: (batch) {
@@ -240,6 +254,7 @@ class _TransferScreenState extends State<TransferScreen> {
           if (!mounted) return;
           setState(() {
             _currentName = init.fileName;
+            _fileStartedAt = null;
             _progress = null;
             _phase = _Phase.transferring;
             _fileIndex = _delivered.length;
@@ -289,6 +304,9 @@ class _TransferScreenState extends State<TransferScreen> {
     setState(() {
       _progress = progress;
       _paused = progress.status == TransferProgressStatus.paused;
+      if (progress.status == TransferProgressStatus.transferring) {
+        _fileStartedAt ??= DateTime.now();
+      }
       _retrying = switch (progress.status) {
         TransferProgressStatus.failed => true,
         TransferProgressStatus.connecting => _retrying,
@@ -425,6 +443,17 @@ class _TransferScreenState extends State<TransferScreen> {
     final speed = progress?.speedBps ?? 0;
     final remaining = (_batchBytes > 0 ? _batchBytes - overallDone : 0).clamp(0, 1 << 62);
     final waiting = _phase == _Phase.waiting;
+    final startedAt = _fileStartedAt;
+    // Under ~1 MB/s after 10 s with Wi-Fi on usually means the link stayed on Bluetooth.
+    final slowLink = !waiting &&
+        !_paused &&
+        !_retrying &&
+        !_wifiOff &&
+        !_peerWifiOff &&
+        startedAt != null &&
+        DateTime.now().difference(startedAt) > const Duration(seconds: 10) &&
+        speed > 0 &&
+        speed < 1024 * 1024;
     final status = switch (progress?.status) {
       _ when _retrying => l.statusRetrying,
       _ when waiting => widget.isReceiver ? l.statusWaitingFiles : l.connecting,
@@ -450,6 +479,8 @@ class _TransferScreenState extends State<TransferScreen> {
       queueLabel: _fileCount > 1 ? l.queuePosition(_fileIndex + 1, _fileCount) : null,
       paused: _paused,
       wifiOff: _wifiOff,
+      peerWifiOff: _peerWifiOff,
+      slowLink: slowLink,
       onPause: _togglePause,
       onCancel: _confirmCancel,
     );

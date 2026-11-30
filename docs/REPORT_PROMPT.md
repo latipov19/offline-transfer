@@ -23,7 +23,7 @@ har bir raqam yonida **"O‘lchangan"**, **"Hisoblangan"** yoki **"Taxmin"** bel
    holatda o‘lcha. Ma’lumot bo‘lmasa, bu raqamlarni "Kutilmoqda" deb belgila.
 
 ## 1. Hisobot tuzilishi
-1. Muqova: ilova ikonkasi (`assets/images/app_logo.png`), nom, versiya 1.2.0 (build 3), sana, "Muallif: Latipov".
+1. Muqova: ilova ikonkasi (`assets/images/app_logo.png`), nom, versiya 1.2.1 (build 4), sana, "Muallif: Latipov".
 2. Qisqa xulosa: nima qilindi va asosiy raqamlar (1 sahifa).
 3. Arxitektura diagrammasi: Flutter UI → Dart `TransferService` (boshqaruv protokoli, HMAC-SHA256)
    → Kotlin `TransferEngine` (Nearby STREAM payload) → `SecureStream` (AES-256-GCM, SHA-256, checkpoint).
@@ -35,8 +35,8 @@ har bir raqam yonida **"O‘lchangan"**, **"Hisoblangan"** yoki **"Taxmin"** bel
    - Sarlavha: "OTS3" + tid + offset + hajm + 8 baytli nonce + yozuv hajmi (UUID tid uchun 69 bayt).
    - IV = nonce(8) + yozuv raqami(4); AAD = tid + yozuv raqami + fayl hajmi.
    - Kalit: QR orqali 256-bit sessiya kaliti → HMAC-SHA256 bilan alohida oqim kaliti.
-   - Checkpoint: har 16 MiB da fsync; uzilishda oxirgi to‘liq yozuvgacha saqlanadi (odatda ≤1 MiB yo‘qotish,
-     jarayon to‘satdan o‘lsa ≤16 MiB).
+   - Checkpoint: har 64 MiB da fsync; uzilishda oxirgi to‘liq yozuvgacha saqlanadi (odatda ≤1 MiB yo‘qotish,
+     jarayon to‘satdan o‘lsa ≤64 MiB). Qabul qiluvchida 8 MiB gacha oldindan o‘qish (read-ahead) thread’i bor.
    - Boshqaruv xabarlari ≤32 KB (Nearby BYTES chegarasi), progress UI'ga 200 ms da, ack 1 s da.
    - Taymautlar: javob 30 s, hello 20 s, "stall" 45 s, tasdiq 3 daq; QR 5 daqiqa amal qiladi (4 da yangilanadi).
 6. **Hajm misollari** (jadval, "Hisoblangan"): 100 MB, 1 GB, 4 GB, 10 GB, 50 GB uchun — yozuvlar soni,
@@ -57,8 +57,8 @@ har bir raqam yonida **"O‘lchangan"**, **"Hisoblangan"** yoki **"Taxmin"** bel
 10. UI: iOS uslubidagi glass dizayn, optimizatsiya qoidalari (statik aurora, soxta-shisha kartalar,
     blur faqat kerakli joyda), intro animatsiyasi, 3 til (o‘zbek, rus, ingliz), skrinshotlar:
     `build/report/shots/` (haqiqiy telefon) va `build/ui-preview/` (testlardan; yo‘q bo‘lsa `flutter test` bilan qayta yarat).
-11. Testlar: 74 ta Dart testi (protokol, avtomatik qayta urinish/resume, tarjima, 3 tilda × 4 ekran
-    o‘lchami UI), 12 ta Kotlin testi (kodek). Haqiqiy telefonda tekshirilganlar (Galaxy A71, Android 13): o‘rnatish, intro, Nearby advertising
+11. Testlar: 75 ta Dart testi (protokol, avtomatik qayta urinish/resume, tarjima, 3 tilda × 4 ekran
+    o‘lchami UI), 15 ta Kotlin testi (kodek va read-ahead). Haqiqiy telefonda tekshirilganlar (Galaxy A71, Android 13): o‘rnatish, intro, Nearby advertising
     ishga tushdi, ruxsat oynasi, tizim fayl tanlagichi 300 MB faylni nusxalamasdan ~0,46 s da qaytardi,
     kamera ochildi, tilni jonli almashtirish.
 12. Ikki telefon sinovida topilgan xato va tuzatish (alohida bo‘lim): har bir oqim "failed after 0 of
@@ -67,8 +67,8 @@ har bir raqam yonida **"O‘lchangan"**, **"Hisoblangan"** yoki **"Taxmin"** bel
     rad etganda yopiladi. Shu bilan birga qo‘shildi: avtomatik qayta urinish (fayl uchun 4 tagacha
     urinish, har biri checkpoint’dan davom etadi, qabul qiluvchi 60 s kutadi), abort’da checkpoint
     saqlanishi, logcat’da `OTEngine` diagnostikasi va xato oynasida "Texnik ma’lumot".
-13. Release: v1.2.0 (build 3), universal APK (arm64-v8a, armeabi-v7a, x86_64), ~69 MB,
-    git tegi `v1.2.0`.
+13. Release: v1.2.1 (build 4), universal APK (arm64-v8a, armeabi-v7a, x86_64), ~69 MB,
+    git tegi `v1.2.1`. Telefonlar Wi-Fi holatini bir-biriga yuboradi; Bluetooth’da qolsa ogohlantirish chiqadi.
 14. Cheklovlar va keyingi qadamlar: haqiqiy MB/s o‘lchovlari, iOS yo‘q, ko‘p kichik fayllarda har fayl
     uchun boshqaruv aylanishi.
 

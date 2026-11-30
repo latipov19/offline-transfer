@@ -156,6 +156,8 @@ class TransferPanel extends StatelessWidget {
     this.queueLabel,
     this.waiting = false,
     this.wifiOff = false,
+    this.peerWifiOff = false,
+    this.slowLink = false,
   });
 
   final String title;
@@ -173,6 +175,12 @@ class TransferPanel extends StatelessWidget {
   final bool paused;
   final bool waiting;
   final bool wifiOff;
+
+  /// Wi-Fi is off on the other phone (the link then stays on Bluetooth).
+  final bool peerWifiOff;
+
+  /// Throughput looks like Bluetooth although Wi-Fi seems on.
+  final bool slowLink;
   final VoidCallback? onPause;
   final VoidCallback onCancel;
 
@@ -310,16 +318,29 @@ class TransferPanel extends StatelessWidget {
             if (queueLabel != null) (CupertinoIcons.square_stack_3d_up, l.files, queueLabel!),
           ],
         ),
-        if (wifiOff) ...[
-          const SizedBox(height: 14),
-          Center(
-            child: StatusPill(
-              label: l.wifiOff,
-              icon: CupertinoIcons.wifi_exclamationmark,
-              color: c.warning,
+        for (final (show, text, icon) in [
+          (wifiOff, l.wifiOff, CupertinoIcons.wifi_exclamationmark),
+          (peerWifiOff, l.wifiOffPeer, CupertinoIcons.wifi_slash),
+          (slowLink, l.slowLink, CupertinoIcons.tortoise_fill),
+        ])
+          if (show) ...[
+            const SizedBox(height: 10),
+            // Multi-line card: these hints are sentences and must never be cut off.
+            Glass(
+              tint: c.warning,
+              radius: 20,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(icon, color: c.warning, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(text, style: AppText.footnote.copyWith(color: c.label)),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
       ],
     );
   }

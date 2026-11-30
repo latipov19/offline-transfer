@@ -346,6 +346,14 @@ class AppLocalizationsRu extends AppLocalizations {
   String get wifiOff => 'Wi-Fi выключен. Включите его для полной скорости.';
 
   @override
+  String get wifiOffPeer =>
+      'На другом телефоне выключен Wi-Fi. Включите его для полной скорости.';
+
+  @override
+  String get slowLink =>
+      'Медленное соединение (Bluetooth). Включите Wi-Fi и держите телефоны рядом.';
+
+  @override
   String get stopTitle => 'Остановить передачу?';
 
   @override

@@ -41,7 +41,9 @@ import javax.crypto.spec.SecretKeySpec
 object SecureStream {
     const val RECORD_SIZE = 1 shl 20
     const val TAG_BYTES = 16
-    const val CHECKPOINT_INTERVAL = 16L shl 20
+    /// fsync + checkpoint spacing. Errors still checkpoint up to the last verified
+    /// record, so this only bounds the loss if the process dies outright.
+    const val CHECKPOINT_INTERVAL = 64L shl 20
     private val MAGIC = byteArrayOf(0x4F, 0x54, 0x53, 0x33) // "OTS3"
     private const val KEY_LABEL = "offline-transfer/stream/v3"
 
@@ -258,6 +260,7 @@ class StreamReceiver(
     private val fileSize: Long,
     private val offset: Long,
     private val control: StreamControl,
+    private val checkpointInterval: Long = SecureStream.CHECKPOINT_INTERVAL,
     private val checkpoint: (Long) -> Unit,
 ) {
     private val key = SecureStream.deriveKey(sessionKey)
@@ -335,7 +338,7 @@ class StreamReceiver(
                 position += length
                 index++
                 control.onProgress(position)
-                if (position < fileSize && position - durableBytes >= SecureStream.CHECKPOINT_INTERVAL) {
+                if (position < fileSize && position - durableBytes >= checkpointInterval) {
                     persist(channel, position)
                 }
             }
@@ -358,5 +361,96 @@ class StreamReceiver(
     companion object {
         fun dataInput(input: InputStream): DataInputStream =
             DataInputStream(BufferedInputStream(input, 256 * 1024))
+    }
+}
+
+/**
+ * Keeps draining [source] on its own thread into a bounded buffer, so the
+ * consumer's slow moments (decrypting, writing, fsync) never stop the network.
+ * Data read before a failure is still delivered; the error surfaces after it.
+ */
+class ReadAheadInputStream(
+    private val source: InputStream,
+    private val chunkSize: Int = 256 * 1024,
+    capacity: Int = 32,
+) : InputStream() {
+    private val queue = java.util.concurrent.ArrayBlockingQueue<ByteArray>(capacity)
+    @Volatile private var failure: IOException? = null
+    @Volatile private var closed = false
+    private var current: ByteArray? = null
+    private var position = 0
+    private val pump = Thread(::drain, "read-ahead").apply {
+        isDaemon = true
+        start()
+    }
+
+    private fun drain() {
+        try {
+            while (!closed) {
+                val buffer = ByteArray(chunkSize)
+                val n = source.read(buffer, 0, chunkSize)
+                if (n < 0) break
+                if (n > 0) put(if (n == chunkSize) buffer else buffer.copyOf(n))
+            }
+        } catch (e: IOException) {
+            failure = e
+        } catch (e: InterruptedException) {
+            failure = IOException("Interrupted")
+        } finally {
+            put(EOF)
+        }
+    }
+
+    private fun put(chunk: ByteArray) {
+        while (!closed) {
+            if (queue.offer(chunk, 100, java.util.concurrent.TimeUnit.MILLISECONDS)) return
+        }
+    }
+
+    private fun next(): ByteArray {
+        while (true) {
+            if (closed) throw IOException("Stream closed")
+            queue.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)?.let { return it }
+        }
+    }
+
+    override fun read(): Int {
+        val one = ByteArray(1)
+        return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        var chunk = current
+        while (chunk == null || (chunk !== EOF && position >= chunk.size)) {
+            chunk = next()
+            current = chunk
+            position = 0
+        }
+        if (chunk === EOF) {
+            failure?.let { throw it }
+            return -1
+        }
+        val n = minOf(len, chunk.size - position)
+        System.arraycopy(chunk, position, b, off, n)
+        position += n
+        return n
+    }
+
+    override fun available(): Int {
+        val chunk = current
+        return if (chunk == null || chunk === EOF) 0 else chunk.size - position
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        runCatching { source.close() }
+        queue.clear()
+        pump.interrupt()
+    }
+
+    private companion object {
+        val EOF = ByteArray(0)
     }
 }

@@ -28,12 +28,16 @@ instructions, so the radio link is the limit, not the CPU.
 - Files are streamed straight from the system document picker's content URI; no
   copy is made before sending, so file size is limited only by storage.
 - The receiver writes into `Download/OfflineTransfer/.incoming/<id>.part`, hashing
-  as it writes. Every 16 MiB it fsyncs and records a durable checkpoint; on a
+  as it writes. Every 64 MiB it fsyncs and records a durable checkpoint; on a
   dropped link it checkpoints everything already authenticated.
 - Resending the same file (also from History) resumes at the checkpoint; the
   sender re-hashes the prefix so the final SHA-256 covers the whole file.
 - A file is only reported as delivered after the receiver's SHA-256 matches the
   sender's and the file was renamed into place. A mismatch discards the partial.
+- A read-ahead thread keeps draining the Nearby stream (up to 8 MiB) while records are
+  decrypted, written and fsynced, so disk pauses never stall the radio.
+- Both phones share their Wi-Fi state; the UI warns when Wi-Fi is off on either phone or when
+  throughput stays under 1 MB/s (the link stayed on Bluetooth).
 - Free space is checked synchronously before the receiver asks for data, so a
   full phone refuses the file before a single byte moves; the sender is told why.
 - Stalls (no progress for 45 s outside a pause) fail instead of hanging.

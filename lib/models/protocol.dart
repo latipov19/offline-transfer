@@ -95,22 +95,28 @@ class HelloPayload {
   final String deviceId;
   final String deviceName;
 
+  /// Whether Wi-Fi is on at the sender; without it the link stays on Bluetooth.
+  final bool? wifiEnabled;
+
   const HelloPayload({
     required this.protocolVersion,
     required this.deviceId,
     required this.deviceName,
+    this.wifiEnabled,
   });
 
   Map<String, dynamic> toJson() => {
     'v': protocolVersion,
     'id': deviceId,
     'n': deviceName,
+    'w': ?wifiEnabled,
   };
 
   factory HelloPayload.fromJson(Map<String, dynamic> json) => HelloPayload(
     protocolVersion: json['v'] as int,
     deviceId: json['id'] as String,
     deviceName: json['n'] as String,
+    wifiEnabled: json['w'] as bool?,
   );
 }
 

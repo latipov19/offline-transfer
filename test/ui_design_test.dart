@@ -172,6 +172,8 @@ void main() {
             queueLabel: l.queuePosition(2, 5),
             paused: false,
             wifiOff: true,
+            peerWifiOff: true,
+            slowLink: true,
             onPause: pause ?? () {},
             onCancel: cancel ?? () {},
           );

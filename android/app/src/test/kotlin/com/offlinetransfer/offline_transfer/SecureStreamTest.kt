@@ -60,12 +60,17 @@ class SecureStreamTest {
         part: File,
         offset: Long = 0,
         sessionKey: ByteArray = key,
+        checkpointInterval: Long = SecureStream.CHECKPOINT_INTERVAL,
+        readAhead: Boolean = false,
     ): Received {
         val checkpoints = mutableListOf<Long>()
-        val receiver = StreamReceiver(sessionKey, tid, size, offset, StreamControl()) { checkpoints += it }
+        val receiver = StreamReceiver(sessionKey, tid, size, offset, StreamControl(), checkpointInterval) {
+            checkpoints += it
+        }
         return RandomAccessFile(part, "rw").use { file ->
             try {
-                val input = StreamReceiver.dataInput(ByteArrayInputStream(wire))
+                val raw = ByteArrayInputStream(wire)
+                val input = StreamReceiver.dataInput(if (readAhead) ReadAheadInputStream(raw, chunkSize = 4096) else raw)
                 val header = receiver.readHeader(input)
                 Received(receiver.run(input, header, file), null, receiver.durableBytes, checkpoints)
             } catch (e: Exception) {
@@ -154,7 +159,12 @@ class SecureStreamTest {
     fun checkpointsAreWrittenPeriodicallyForLargeFiles() {
         val source = data(40 * SecureStream.RECORD_SIZE + 3)
         val (wire, digest) = encode(source)
-        val result = decode(wire, source.size.toLong(), File(dir, "big.part"))
+        val result = decode(
+            wire,
+            source.size.toLong(),
+            File(dir, "big.part"),
+            checkpointInterval = 16L shl 20,
+        )
         assertEquals(digest, result.digest)
         assertEquals(listOf(16L shl 20, 32L shl 20), result.checkpoints)
     }
@@ -229,6 +239,67 @@ class SecureStreamTest {
         // Android uses Conscrypt/BoringSSL with ARMv8 AES; this desktop JVM floor only
         // guards against accidental quadratic work in the codec itself.
         assertTrue(mb / sealSeconds > 20 && mb / openSeconds > 20)
+    }
+
+    @Test
+    fun readAheadDeliversEveryByteThroughTheFullPipeline() {
+        val source = data(3 * SecureStream.RECORD_SIZE + 4321)
+        val (wire, digest) = encode(source)
+        val part = File(dir, "ahead.part")
+        val result = decode(wire, source.size.toLong(), part, readAhead = true)
+        assertEquals(null, result.error)
+        assertEquals(digest, result.digest)
+        assertArrayEquals(source, part.readBytes())
+    }
+
+    @Test
+    fun readAheadDeliversDataBeforeReportingTheFailure() {
+        val payload = data(50_000)
+        val failing = object : java.io.InputStream() {
+            private var position = 0
+            override fun read(): Int = throw UnsupportedOperationException()
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (position >= payload.size) throw IOException("Connection lost")
+                val n = minOf(len, 777, payload.size - position)
+                System.arraycopy(payload, position, b, off, n)
+                position += n
+                return n
+            }
+        }
+        val ahead = ReadAheadInputStream(failing, chunkSize = 1024, capacity = 4)
+        val received = ByteArrayOutputStream()
+        val buffer = ByteArray(3000)
+        try {
+            while (true) {
+                val n = ahead.read(buffer, 0, buffer.size)
+                if (n < 0) break
+                received.write(buffer, 0, n)
+            }
+            fail("Expected the source failure")
+        } catch (e: IOException) {
+            assertEquals("Connection lost", e.message)
+        }
+        assertArrayEquals(payload, received.toByteArray())
+    }
+
+    @Test
+    fun closingReadAheadUnblocksAStalledSource() {
+        val writer = PipedOutputStream()
+        val stalled = PipedInputStream(writer) // nothing is ever written
+        val ahead = ReadAheadInputStream(stalled)
+        var error: Exception? = null
+        val consumer = thread {
+            try {
+                ahead.read(ByteArray(10), 0, 10)
+            } catch (e: Exception) {
+                error = e
+            }
+        }
+        Thread.sleep(200)
+        ahead.close()
+        consumer.join(3000)
+        assertTrue("reader must stop", !consumer.isAlive)
+        assertTrue(error is IOException)
     }
 
     @Test

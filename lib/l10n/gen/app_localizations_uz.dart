@@ -342,6 +342,14 @@ class AppLocalizationsUz extends AppLocalizations {
   String get wifiOff => 'Wi-Fi o‘chiq. To‘liq tezlik uchun uni yoqing.';
 
   @override
+  String get wifiOffPeer =>
+      'Boshqa telefonda Wi-Fi o‘chiq. To‘liq tezlik uchun uni o‘sha yerda yoqing.';
+
+  @override
+  String get slowLink =>
+      'Sekin ulanish (Bluetooth). Wi-Fi’ni yoqing va telefonlarni yaqin tuting.';
+
+  @override
   String get stopTitle => 'Uzatish to‘xtatilsinmi?';
 
   @override

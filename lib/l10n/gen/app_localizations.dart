@@ -670,6 +670,18 @@ abstract class AppLocalizations {
   /// **'Wi-Fi is off. Turn it on for full speed.'**
   String get wifiOff;
 
+  /// No description provided for @wifiOffPeer.
+  ///
+  /// In en, this message translates to:
+  /// **'Wi-Fi is off on the other phone. Turn it on there for full speed.'**
+  String get wifiOffPeer;
+
+  /// No description provided for @slowLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Slow link (Bluetooth). Keep Wi-Fi on and the phones close.'**
+  String get slowLink;
+
   /// No description provided for @stopTitle.
   ///
   /// In en, this message translates to:

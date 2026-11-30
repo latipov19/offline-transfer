@@ -111,6 +111,8 @@
   "queuePosition": "{index} of {count}",
   "@queuePosition": { "placeholders": { "index": { "type": "int" }, "count": { "type": "int" } } },
   "wifiOff": "Wi-Fi is off. Turn it on for full speed.",
+  "wifiOffPeer": "Wi-Fi is off on the other phone. Turn it on there for full speed.",
+  "slowLink": "Slow link (Bluetooth). Keep Wi-Fi on and the phones close.",
   "stopTitle": "Stop the transfer?",
   "stopMessage": "Data already received is kept, so sending again continues where it stopped.",
   "keepGoing": "Keep going",
