@@ -296,11 +296,12 @@ class TransferEngine(private val activity: Activity, messenger: BinaryMessenger)
                 val payload = Payload.fromStream(readSide)
                 payloadId = payload.id
                 handedOff = true
-                // The read side may only be closed once Nearby has taken its own copy
-                // (task completion). Closing it then means a vanished reader surfaces
-                // as EPIPE instead of a write that blocks forever.
+                // Nearby owns the read side from here on: it keeps reading this very
+                // descriptor after sendPayload() completes and closes it when the
+                // payload ends, which is what wakes a blocked write with EPIPE.
+                // Closing it ourselves killed every stream at byte 0.
                 client.sendPayload(endpointId, payload)
-                    .addOnSuccessListener { runCatching { readSide.close() } }
+                    .addOnSuccessListener { Log.i(TAG, "send $transferId: stream $payloadId accepted") }
                     .addOnFailureListener { e ->
                         Log.w(TAG, "send $transferId: Nearby refused stream: ${e.message}")
                         runCatching { readSide.close() }
